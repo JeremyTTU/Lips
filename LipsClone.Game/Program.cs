@@ -3,7 +3,8 @@ using LipsClone.Game.Models;
 using LipsClone.Game.Presentation;
 using LipsClone.Game.Services;
 
-var songLibrary = new SongLibrary(SongCatalog.CreateStarterSongs());
+var assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets", "Songs");
+var songLibrary = new SongLibrary(SongCatalog.CreateStarterSongs(assetRoot));
 var scoringService = new ScoringService();
 var inputSource = new SimulatedSingerInputSource();
 

@@ -4,8 +4,18 @@ namespace LipsClone.Game.Services;
 
 public static class SongCatalog
 {
-    public static IReadOnlyList<Song> CreateStarterSongs()
+    public static IReadOnlyList<Song> CreateStarterSongs(string? assetRoot = null)
     {
+        if (!string.IsNullOrWhiteSpace(assetRoot))
+        {
+            var assetLoader = new SongAssetLoader(new MidiFileParser(), new LyricsFileParser());
+            var assetSongs = assetLoader.LoadFromDirectory(assetRoot);
+            if (assetSongs.Count > 0)
+            {
+                return assetSongs;
+            }
+        }
+
         return
         [
             new Song(

@@ -18,6 +18,21 @@ public sealed class ConsoleGameView
     private static void OnSongSelected(object? sender, SongSelectedEventArgs eventArgs)
     {
         Console.WriteLine($"Loaded song: {eventArgs.Song.Title} by {eventArgs.Song.Artist}");
+
+        if (!string.IsNullOrWhiteSpace(eventArgs.Song.MediaAssets.BackgroundVideoPath))
+        {
+            Console.WriteLine($"Background MP4: {eventArgs.Song.MediaAssets.BackgroundVideoPath}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(eventArgs.Song.MediaAssets.MidiFilePath))
+        {
+            Console.WriteLine($"MIDI map:       {eventArgs.Song.MediaAssets.MidiFilePath}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(eventArgs.Song.MediaAssets.LyricsFilePath))
+        {
+            Console.WriteLine($"Lyrics script:  {eventArgs.Song.MediaAssets.LyricsFilePath}");
+        }
     }
 
     private static void OnSessionStarted(object? sender, SessionStartedEventArgs eventArgs)
