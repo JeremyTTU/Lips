@@ -1,0 +1,7 @@
+.dotnet-home/
+.nuget/
+
+bin/
+obj/
+
+.DS_Store
