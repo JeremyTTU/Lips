@@ -16,6 +16,7 @@ public sealed class UltraStarSongParser
         var videoGap = TimeSpan.Zero;
         string? audioFilePath = null;
         string? backgroundVideoPath = null;
+        string? coverImagePath = null;
         var pitchWindows = new List<PitchWindow>();
         var currentPart = VocalPart.Shared;
 
@@ -29,7 +30,7 @@ public sealed class UltraStarSongParser
 
             if (line.StartsWith('#'))
             {
-                ParseHeader(line, baseDirectory, ref title, ref artist, ref bpm, ref gap, ref videoGap, ref audioFilePath, ref backgroundVideoPath);
+                ParseHeader(line, baseDirectory, ref title, ref artist, ref bpm, ref gap, ref videoGap, ref audioFilePath, ref backgroundVideoPath, ref coverImagePath);
                 continue;
             }
 
@@ -81,7 +82,7 @@ public sealed class UltraStarSongParser
             .ThenBy(window => window.Part)
             .ToArray();
 
-        return new UltraStarSongDocument(title, artist, bpm, gap, videoGap, audioFilePath, backgroundVideoPath, orderedPitchWindows);
+        return new UltraStarSongDocument(title, artist, bpm, gap, videoGap, audioFilePath, backgroundVideoPath, coverImagePath, orderedPitchWindows);
     }
 
     private static void ParseHeader(
@@ -93,7 +94,8 @@ public sealed class UltraStarSongParser
         ref TimeSpan gap,
         ref TimeSpan videoGap,
         ref string? audioFilePath,
-        ref string? backgroundVideoPath)
+        ref string? backgroundVideoPath,
+        ref string? coverImagePath)
     {
         var separatorIndex = line.IndexOf(':');
         if (separatorIndex < 0)
@@ -126,6 +128,9 @@ public sealed class UltraStarSongParser
                 break;
             case "VIDEO":
                 backgroundVideoPath = ResolveOptionalPath(baseDirectory, value);
+                break;
+            case "COVER":
+                coverImagePath = ResolveOptionalPath(baseDirectory, value);
                 break;
         }
     }

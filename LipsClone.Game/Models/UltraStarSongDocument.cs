@@ -10,6 +10,7 @@ public sealed class UltraStarSongDocument
         TimeSpan videoGap,
         string? audioFilePath,
         string? backgroundVideoPath,
+        string? coverImagePath,
         IReadOnlyList<PitchWindow> pitchWindows)
     {
         Title = title;
@@ -19,6 +20,7 @@ public sealed class UltraStarSongDocument
         VideoGap = videoGap;
         AudioFilePath = audioFilePath;
         BackgroundVideoPath = backgroundVideoPath;
+        CoverImagePath = coverImagePath;
         PitchWindows = pitchWindows;
     }
 
@@ -35,6 +37,8 @@ public sealed class UltraStarSongDocument
     public string? AudioFilePath { get; }
 
     public string? BackgroundVideoPath { get; }
+
+    public string? CoverImagePath { get; }
 
     public IReadOnlyList<PitchWindow> PitchWindows { get; }
 }

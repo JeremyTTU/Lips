@@ -16,6 +16,8 @@ public static class SdlFfmpegRuntimeState
 
     public static string? FfplayExecutablePath { get; private set; }
 
+    public static string? FfmpegExecutablePath { get; private set; }
+
     public static void Initialize()
     {
         if (_initialized)
@@ -37,6 +39,9 @@ public static class SdlFfmpegRuntimeState
         FfplayExecutablePath = ResolveExistingFile(
             "/opt/homebrew/bin/ffplay",
             "/usr/local/bin/ffplay");
+        FfmpegExecutablePath = ResolveExistingFile(
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg");
 
         if (!string.IsNullOrWhiteSpace(FfmpegLibraryPath))
         {

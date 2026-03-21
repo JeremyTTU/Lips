@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using LipsClone.Game.Models;
 using LipsClone.Game.Services;
@@ -12,6 +13,7 @@ public sealed class SdlShellApp : IDisposable
 {
     private const bool AutoLaunchFirstSongForVideoDebug = true;
     private const double TargetFramesPerSecond = 120d;
+    private const int CompositionBufferCount = 3;
 
     private readonly NavigationService _navigationService;
     private readonly SettingsService _settingsService;
@@ -21,12 +23,15 @@ public sealed class SdlShellApp : IDisposable
     private readonly PerformanceSessionService _performanceSessionService;
     private readonly JukeboxService _jukeboxService;
     private readonly SdlFfmpegGameplayRunner _gameplayRunner;
+    private readonly DemucsBatchService _demucsBatchService;
     private readonly object _loadingLock = new();
+    private readonly object _demucsLock = new();
     private readonly string _assetRoot;
+    private readonly string _coverCacheRoot;
 
     private IntPtr _window;
     private IntPtr _renderer;
-    private IntPtr _compositionTexture;
+    private readonly IntPtr[] _compositionTextures = new IntPtr[CompositionBufferCount];
     private IntPtr _titleFont;
     private IntPtr _bodyFont;
     private IntPtr _smallFont;
@@ -39,9 +44,13 @@ public sealed class SdlShellApp : IDisposable
     private bool _gameplayFinishedPending;
     private bool _startupAutoLaunchHandled;
     private Task? _loadingTask;
+    private Task? _demucsTask;
     private Exception? _loadingException;
+    private CancellationTokenSource? _demucsCancellation;
     private DateTime _loadingDelayEndUtc;
     private SongPreloadProgress _loadingProgress = new(0, 0, "Booting", "Preparing the stage...");
+    private DemucsBatchProgress _demucsProgress = DemucsBatchProgress.Empty;
+    private readonly List<string> _demucsLogLines = [];
     private AppScreen _postLoadScreen = AppScreen.Start;
     private string _statusMessage = "Preparing the SDL stage.";
     private string _songBrowseSearch = string.Empty;
@@ -52,13 +61,19 @@ public sealed class SdlShellApp : IDisposable
     private int _songBrowseIndex;
     private int _jukeboxIndex;
     private int _settingsIndex;
+    private int _compositionWriteIndex;
+    private int _compositionDisplayIndex = -1;
     private string _playerOneName = "Player One";
     private string _playerTwoName = "Player Two";
     private JukeboxPlaybackState _jukeboxPlaybackState = JukeboxPlaybackState.Empty;
+    private readonly Dictionary<string, IntPtr> _coverTextures = new(StringComparer.OrdinalIgnoreCase);
+    private MicrophoneLevelMonitor? _playerOneMicMonitor;
+    private MicrophoneLevelMonitor? _playerTwoMicMonitor;
 
     public SdlShellApp()
     {
         _assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets", "Songs");
+        _coverCacheRoot = Path.Combine(AppContext.BaseDirectory, "Cache", "Covers");
         _navigationService = new NavigationService();
         _settingsService = new SettingsService();
         _notificationService = new NotificationService();
@@ -67,10 +82,18 @@ public sealed class SdlShellApp : IDisposable
         _performanceSessionService = new PerformanceSessionService(_songMemoryStore);
         _jukeboxService = new JukeboxService(_songMemoryStore, _notificationService);
         _gameplayRunner = new SdlFfmpegGameplayRunner();
+        _demucsBatchService = new DemucsBatchService();
 
         _navigationService.ScreenChanged += (_, screen) => OnScreenChanged(screen);
         _notificationService.NotificationPublished += (_, message) => _statusMessage = message;
-        _settingsService.SettingsChanged += (_, _) => ApplyWindowSettings();
+        _settingsService.SettingsChanged += (_, _) =>
+        {
+            ApplyWindowSettings();
+            if (_navigationService.CurrentScreen == AppScreen.Settings)
+            {
+                RefreshSettingsMicrophoneMonitors();
+            }
+        };
         _jukeboxService.PlaybackChanged += (_, state) => _jukeboxPlaybackState = state;
         _songMemoryStore.SongsChanged += (_, _) =>
         {
@@ -104,7 +127,13 @@ public sealed class SdlShellApp : IDisposable
     public void Dispose()
     {
         _jukeboxService.StopPlayback();
+        _jukeboxService.StopPreview();
         _gameplayRunner.Dispose();
+        _demucsCancellation?.Cancel();
+        _demucsCancellation?.Dispose();
+        _playerOneMicMonitor?.Dispose();
+        _playerTwoMicMonitor?.Dispose();
+        DestroyCoverTextures();
 
         if (_smallFont != IntPtr.Zero)
         {
@@ -126,15 +155,12 @@ public sealed class SdlShellApp : IDisposable
             SDL.SDL_DestroyRenderer(_renderer);
         }
 
-        if (_compositionTexture != IntPtr.Zero)
-        {
-            SDL.SDL_DestroyTexture(_compositionTexture);
-        }
-
         if (_window != IntPtr.Zero)
         {
             SDL.SDL_DestroyWindow(_window);
         }
+
+        DestroyCompositionTextures();
 
         try
         {
@@ -267,6 +293,12 @@ public sealed class SdlShellApp : IDisposable
             _statusMessage = "Gameplay finished. Back on the SDL main stage.";
         }
 
+        if (!_isLoading && _navigationService.CurrentScreen == AppScreen.Settings)
+        {
+            _playerOneMicMonitor?.Update();
+            _playerTwoMicMonitor?.Update();
+        }
+
         if (!_isLoading)
         {
             return;
@@ -314,9 +346,10 @@ public sealed class SdlShellApp : IDisposable
     private void Render()
     {
         GetWindowSize(out var width, out var height);
-        EnsureCompositionTexture(width, height);
+        EnsureCompositionTextures(width, height);
 
-        var renderTarget = _compositionTexture != IntPtr.Zero ? _compositionTexture : IntPtr.Zero;
+        var writeTexture = GetCurrentCompositionWriteTexture();
+        var renderTarget = writeTexture != IntPtr.Zero ? writeTexture : IntPtr.Zero;
         SDL.SDL_SetRenderTarget(_renderer, renderTarget);
         SDL.SDL_SetRenderDrawBlendMode(_renderer, SDL.SDL_BlendMode.SDL_BLENDMODE_BLEND);
         SDL.SDL_SetRenderDrawColor(_renderer, 6, 12, 18, 255);
@@ -353,6 +386,9 @@ public sealed class SdlShellApp : IDisposable
                 case AppScreen.Settings:
                     RenderSettings(width, height);
                     break;
+                case AppScreen.DemucsBatch:
+                    RenderDemucsBatch(width, height);
+                    break;
                 case AppScreen.About:
                     RenderAbout(width, height);
                     break;
@@ -368,13 +404,15 @@ public sealed class SdlShellApp : IDisposable
         }
 
         SDL.SDL_SetRenderTarget(_renderer, IntPtr.Zero);
-        if (_compositionTexture != IntPtr.Zero)
+        var textureToPresent = GetCompositionTextureForPresentation(writeTexture);
+        if (textureToPresent != IntPtr.Zero)
         {
             var targetRect = new SDL.SDL_Rect { x = 0, y = 0, w = width, h = height };
-            SDL.SDL_RenderCopy(_renderer, _compositionTexture, IntPtr.Zero, ref targetRect);
+            SDL.SDL_RenderCopy(_renderer, textureToPresent, IntPtr.Zero, ref targetRect);
         }
 
         SDL.SDL_RenderPresent(_renderer);
+        AdvanceCompositionBuffer(writeTexture);
     }
 
     private void RenderLoadingScreen(int width, int height)
@@ -471,7 +509,7 @@ public sealed class SdlShellApp : IDisposable
 
         var selectedSong = GetSelectedSong(songs, _songBrowseIndex);
         RenderSongDetailPanel(selectedSong, leftMargin + listWidth + gap, 176, detailWidth, height - 258, true);
-        DrawCenteredText(_smallFont, "Type to search. Up/Down to choose. Enter to launch gameplay. Esc to go back.", width / 2, height - 130, SoftBlue());
+        DrawCenteredText(_smallFont, "Type to search. Up/Down to choose. Preview follows selection. Enter launches gameplay.", width / 2, height - 130, SoftBlue());
     }
 
     private void RenderJukebox(int width, int height)
@@ -496,7 +534,7 @@ public sealed class SdlShellApp : IDisposable
         DrawText(_smallFont, $"Current: {FallbackText(_jukeboxPlaybackState.CurrentLyric, "...")}", playbackPanel.x + 22, playbackPanel.y + 58, AccentRed());
         DrawText(_smallFont, $"Next: {FallbackText(_jukeboxPlaybackState.NextLyric, "No upcoming lyric")}", playbackPanel.x + 22, playbackPanel.y + 88, SoftBlue());
         DrawProgressBar(playbackPanel.x + 22, playbackPanel.y + 126, playbackPanel.w - 44, 18, _jukeboxPlaybackState.Progress);
-        DrawCenteredText(_smallFont, "Type to search. Enter or Space to play/stop. Esc to go back.", width / 2, height - 130, SoftBlue());
+        DrawCenteredText(_smallFont, "Type to search. Preview follows selection. Enter or Space toggles the full jukebox preview.", width / 2, height - 130, SoftBlue());
     }
 
     private void RenderSettings(int width, int height)
@@ -507,7 +545,45 @@ public sealed class SdlShellApp : IDisposable
         FillRect(panel, new SDL.SDL_Color { r = 10, g = 20, b = 28, a = 168 });
         DrawRect(panel, AccentGold());
         DrawSettingsRows(panel);
-        DrawCenteredText(_smallFont, "Use Left/Right to adjust values. Enter activates Reload Songs or Back. F5 also reloads.", width / 2, height - 130, SoftBlue());
+        DrawCenteredText(_smallFont, "Use Left/Right to adjust values. Enter activates actions like Reload Songs or Run Demucs.", width / 2, height - 130, SoftBlue());
+    }
+
+    private void RenderDemucsBatch(int width, int height)
+    {
+        DrawHeader("Demucs Batch", "Generating accompaniment stems for songs that still need them.");
+
+        var panel = new SDL.SDL_Rect { x = 12, y = 122, w = width - 24, h = height - 190 };
+        FillRect(panel, new SDL.SDL_Color { r = 10, g = 20, b = 28, a = 168 });
+        DrawRect(panel, AccentGold());
+
+        DemucsBatchProgress progress;
+        string[] logLines;
+        lock (_demucsLock)
+        {
+            progress = _demucsProgress;
+            logLines = _demucsLogLines.ToArray();
+        }
+
+        DrawText(_bodyFont, $"Current Song: {FallbackText(progress.CurrentSong, "Waiting")}", panel.x + 24, panel.y + 28, White());
+        DrawText(_smallFont, progress.StatusMessage, panel.x + 24, panel.y + 74, SoftBlue());
+        DrawProgressBar(panel.x + 24, panel.y + 122, panel.w - 48, 28, progress.PercentComplete);
+        DrawText(_bodyFont, $"{progress.ProcessedSongs}/{Math.Max(progress.TotalSongs, progress.ProcessedSongs)} complete", panel.x + 24, panel.y + 172, AccentGold());
+        DrawText(_smallFont, $"Succeeded: {progress.SucceededSongs}", panel.x + 24, panel.y + 216, White());
+        DrawText(_smallFont, $"Failed: {progress.FailedSongs}", panel.x + 220, panel.y + 216, progress.FailedSongs > 0 ? AccentRed() : SoftBlue());
+
+        var outputBox = new SDL.SDL_Rect { x = panel.x + 24, y = panel.y + 266, w = panel.w - 48, h = panel.h - 350 };
+        FillRect(outputBox, new SDL.SDL_Color { r = 12, g = 22, b = 30, a = 205 });
+        DrawRect(outputBox, new SDL.SDL_Color { r = 56, g = 78, b = 92, a = 255 });
+        var helpText = progress.IsCompleted
+            ? "Demucs output is written back into each song folder under a demucs subfolder. Press Enter or Esc to return to Settings."
+            : "Songs that already contain demucs/no_vocals.* are skipped automatically. Press Esc to cancel the batch.";
+        DrawWrappedText(helpText, outputBox.x + 18, outputBox.y + 18, outputBox.w - 36, White());
+
+        var logBox = new SDL.SDL_Rect { x = outputBox.x + 14, y = outputBox.y + 86, w = outputBox.w - 28, h = outputBox.h - 104 };
+        FillRect(logBox, new SDL.SDL_Color { r = 5, g = 12, b = 18, a = 220 });
+        DrawRect(logBox, new SDL.SDL_Color { r = 70, g = 90, b = 104, a = 255 });
+        DrawText(_smallFont, "Demucs Console", logBox.x + 14, logBox.y + 10, AccentGold());
+        DrawLogLines(logLines, logBox.x + 14, logBox.y + 42, logBox.w - 28, logBox.h - 56);
     }
 
     private void RenderAbout(int width, int height)
@@ -564,11 +640,19 @@ public sealed class SdlShellApp : IDisposable
                 _navigationService.Navigate(AppScreen.PlayerSetup);
                 break;
             case AppScreen.Settings:
+            case AppScreen.DemucsBatch:
             case AppScreen.Jukebox:
             case AppScreen.About:
                 if (_navigationService.CurrentScreen == AppScreen.Jukebox)
                 {
                     _jukeboxService.StopPlayback();
+                }
+                else if (_navigationService.CurrentScreen == AppScreen.DemucsBatch)
+                {
+                    CancelDemucsBatch();
+                    _navigationService.Navigate(AppScreen.Settings);
+                    _statusMessage = "Demucs batch closed.";
+                    break;
                 }
                 _navigationService.Navigate(AppScreen.MainMenu);
                 break;
@@ -592,6 +676,7 @@ public sealed class SdlShellApp : IDisposable
             case AppScreen.SongBrowse:
                 _songBrowseSearch = RemoveLastCharacter(_songBrowseSearch);
                 ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch).Count);
+                SyncSongBrowseSelection();
                 break;
             case AppScreen.Jukebox:
                 _jukeboxSearch = RemoveLastCharacter(_jukeboxSearch);
@@ -622,13 +707,14 @@ public sealed class SdlShellApp : IDisposable
                 break;
             case AppScreen.SongBrowse:
                 _songBrowseIndex = ClampIndex(_songBrowseIndex + delta, GetFilteredSongs(_songBrowseSearch).Count);
+                SyncSongBrowseSelection();
                 break;
             case AppScreen.Jukebox:
                 _jukeboxIndex = ClampIndex(_jukeboxIndex + delta, GetFilteredSongs(_jukeboxSearch).Count);
                 SyncJukeboxSelection();
                 break;
             case AppScreen.Settings:
-                _settingsIndex = WrapIndex(_settingsIndex + delta, 9);
+                _settingsIndex = WrapIndex(_settingsIndex + delta, 14);
                 break;
             case AppScreen.PlayerSetup:
                 if (_playerProfileService.PlayerCount == 2)
@@ -681,6 +767,12 @@ public sealed class SdlShellApp : IDisposable
             case AppScreen.About:
                 _navigationService.Navigate(AppScreen.MainMenu);
                 break;
+            case AppScreen.DemucsBatch:
+                if (_demucsProgress.IsCompleted)
+                {
+                    _navigationService.Navigate(AppScreen.Settings);
+                }
+                break;
         }
     }
 
@@ -705,6 +797,7 @@ public sealed class SdlShellApp : IDisposable
             case AppScreen.SongBrowse:
                 _songBrowseSearch += value;
                 ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch).Count);
+                SyncSongBrowseSelection();
                 break;
             case AppScreen.Jukebox:
                 _jukeboxSearch += value;
@@ -784,6 +877,7 @@ public sealed class SdlShellApp : IDisposable
 
     private void LaunchSong(Song song)
     {
+        _jukeboxService.StopPreview();
         _performanceSessionService.SelectSong(song);
         _jukeboxService.SelectSong(song);
 
@@ -793,6 +887,14 @@ public sealed class SdlShellApp : IDisposable
             PlayerOneName = string.IsNullOrWhiteSpace(_playerProfileService.PlayerOneName) ? "PLAYER 1" : _playerProfileService.PlayerOneName.ToUpperInvariant(),
             PlayerTwoName = string.IsNullOrWhiteSpace(_playerProfileService.PlayerTwoName) ? "PLAYER 2" : _playerProfileService.PlayerTwoName.ToUpperInvariant(),
             ShowPlayerTwo = _playerProfileService.PlayerCount == 2,
+            PlayerOneMicrophoneIndex = _settingsService.PlayerOneMicrophoneIndex,
+            PlayerTwoMicrophoneIndex = _settingsService.PlayerTwoMicrophoneIndex,
+            PlayerOneMicrophoneVolume = _settingsService.PlayerOneMicrophoneVolume,
+            PlayerTwoMicrophoneVolume = _settingsService.PlayerTwoMicrophoneVolume,
+            MasterVolume = _settingsService.MasterVolume,
+            VoicesVolume = _settingsService.VoicesVolume,
+            PlaybackVolume = _settingsService.PlaybackVolume,
+            ChartOffset = TimeSpan.FromMilliseconds(_settingsService.ChartOffsetMilliseconds),
             ShowSyncDebugOverlay = true
         });
         _navigationService.Navigate(AppScreen.Gameplay);
@@ -829,10 +931,13 @@ public sealed class SdlShellApp : IDisposable
             case 2:
                 _settingsService.UpdateVSync(!_settingsService.IsVSyncEnabled);
                 break;
-            case 7:
+            case 11:
                 BeginLoadingSongs("Reloading songs", AppScreen.Settings, reload: true);
                 break;
-            case 8:
+            case 12:
+                BeginDemucsBatch();
+                break;
+            case 13:
                 _navigationService.Navigate(AppScreen.MainMenu);
                 break;
         }
@@ -865,6 +970,20 @@ public sealed class SdlShellApp : IDisposable
                 _settingsService.UpdatePlaybackVolume(ClampVolume(_settingsService.PlaybackVolume + delta * 5));
                 break;
             case 6:
+                AdjustMicrophoneDevice(delta, isPlayerOne: true);
+                break;
+            case 7:
+                _settingsService.UpdatePlayerOneMicrophoneVolume(ClampMicrophoneVolume(_settingsService.PlayerOneMicrophoneVolume + delta * 5));
+                _playerOneMicMonitor?.UpdateGain(_settingsService.PlayerOneMicrophoneVolume);
+                break;
+            case 8:
+                AdjustMicrophoneDevice(delta, isPlayerOne: false);
+                break;
+            case 9:
+                _settingsService.UpdatePlayerTwoMicrophoneVolume(ClampMicrophoneVolume(_settingsService.PlayerTwoMicrophoneVolume + delta * 5));
+                _playerTwoMicMonitor?.UpdateGain(_settingsService.PlayerTwoMicrophoneVolume);
+                break;
+            case 10:
                 _settingsService.UpdateChartOffsetMilliseconds(_settingsService.ChartOffsetMilliseconds + delta * 10);
                 break;
         }
@@ -886,13 +1005,26 @@ public sealed class SdlShellApp : IDisposable
                 break;
             case AppScreen.SongBrowse:
                 ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch).Count);
+                SyncSongBrowseSelection();
                 break;
             case AppScreen.Jukebox:
                 SyncJukeboxSelection();
                 break;
+            case AppScreen.Settings:
+                RefreshSettingsMicrophoneMonitors();
+                break;
             case AppScreen.MainMenu:
                 _jukeboxService.StopPlayback();
+                _jukeboxService.StopPreview();
+                StopSettingsMicrophoneMonitors();
                 break;
+        }
+
+        _jukeboxService.SetPreviewEnabled(screen is AppScreen.SongBrowse or AppScreen.Jukebox);
+
+        if (screen is not AppScreen.Settings)
+        {
+            StopSettingsMicrophoneMonitors();
         }
     }
 
@@ -934,6 +1066,174 @@ public sealed class SdlShellApp : IDisposable
         });
     }
 
+    private void BeginDemucsBatch()
+    {
+        if (_demucsTask is { IsCompleted: false })
+        {
+            _navigationService.Navigate(AppScreen.DemucsBatch);
+            _statusMessage = "Demucs is already working through the remaining songs.";
+            return;
+        }
+
+        _demucsCancellation?.Dispose();
+        _demucsCancellation = new CancellationTokenSource();
+        lock (_demucsLock)
+        {
+            _demucsProgress = new DemucsBatchProgress(
+                0,
+                0,
+                0,
+                0,
+                "Scanning",
+                "Preparing the Demucs batch...",
+                true,
+                false);
+            _demucsLogLines.Clear();
+            _demucsLogLines.Add("[batch] Preparing the Demucs batch...");
+        }
+
+        var progress = new Progress<DemucsBatchProgress>(progressValue =>
+        {
+            lock (_demucsLock)
+            {
+                _demucsProgress = progressValue;
+                AppendDemucsLogLineLocked(progressValue.CurrentSong, progressValue.StatusMessage);
+            }
+
+            _statusMessage = progressValue.StatusMessage;
+        });
+
+        _navigationService.Navigate(AppScreen.DemucsBatch);
+        _demucsTask = Task.Run(async () =>
+        {
+            try
+            {
+                await _demucsBatchService.RunMissingSongsAsync(_songMemoryStore.CurrentLibrary.Songs, progress, _demucsCancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                lock (_demucsLock)
+                {
+                    _demucsProgress = new DemucsBatchProgress(
+                        _demucsProgress.TotalSongs,
+                        _demucsProgress.ProcessedSongs,
+                        _demucsProgress.SucceededSongs,
+                        _demucsProgress.FailedSongs,
+                        "Canceled",
+                        "Demucs batch canceled.",
+                        false,
+                        true);
+                    _demucsLogLines.Add("[batch] Demucs batch canceled.");
+                }
+
+                _statusMessage = "Demucs batch canceled.";
+            }
+            catch (Exception exception)
+            {
+                DiagnosticConsole.Error("Demucs batch failed.", exception);
+                lock (_demucsLock)
+                {
+                    _demucsProgress = new DemucsBatchProgress(
+                        _demucsProgress.TotalSongs,
+                        _demucsProgress.ProcessedSongs,
+                        _demucsProgress.SucceededSongs,
+                        _demucsProgress.FailedSongs,
+                        "Error",
+                        $"Demucs failed: {exception.Message}",
+                        false,
+                        true);
+                    _demucsLogLines.Add($"[batch] Demucs failed: {exception.Message}");
+                }
+
+                _statusMessage = "Demucs batch failed. Check the console for details.";
+            }
+        });
+    }
+
+    private void CancelDemucsBatch()
+    {
+        if (_demucsTask is { IsCompleted: false })
+        {
+            _demucsCancellation?.Cancel();
+        }
+    }
+
+    private void AdjustMicrophoneDevice(int delta, bool isPlayerOne)
+    {
+        var devices = MicrophoneDeviceCatalog.GetCaptureDevices();
+        if (devices.Count == 0)
+        {
+            return;
+        }
+
+        var currentIndex = isPlayerOne
+            ? _settingsService.PlayerOneMicrophoneIndex
+            : _settingsService.PlayerTwoMicrophoneIndex;
+
+        var currentDeviceListIndex = devices
+            .Select((device, index) => new { device, index })
+            .FirstOrDefault(entry => entry.device.Index == currentIndex)?.index ?? -1;
+        if (currentDeviceListIndex < 0)
+        {
+            currentDeviceListIndex = 0;
+        }
+
+        var nextDevice = devices[WrapIndex(currentDeviceListIndex + delta, devices.Count)];
+        if (isPlayerOne)
+        {
+            _settingsService.UpdatePlayerOneMicrophoneIndex(nextDevice.Index);
+        }
+        else
+        {
+            _settingsService.UpdatePlayerTwoMicrophoneIndex(nextDevice.Index);
+        }
+    }
+
+    private void RefreshSettingsMicrophoneMonitors()
+    {
+        _playerOneMicMonitor?.Dispose();
+        _playerTwoMicMonitor?.Dispose();
+        _playerOneMicMonitor = null;
+        _playerTwoMicMonitor = null;
+
+        try
+        {
+            _playerOneMicMonitor = MicrophoneLevelMonitor.TryCreate(_settingsService.PlayerOneMicrophoneIndex, "Player 1", _settingsService.PlayerOneMicrophoneVolume);
+            _playerTwoMicMonitor = MicrophoneLevelMonitor.TryCreate(_settingsService.PlayerTwoMicrophoneIndex, "Player 2", _settingsService.PlayerTwoMicrophoneVolume);
+        }
+        catch (Exception exception)
+        {
+            DiagnosticConsole.Warn($"Settings microphone monitor refresh failed: {exception.Message}");
+        }
+    }
+
+    private void StopSettingsMicrophoneMonitors()
+    {
+        _playerOneMicMonitor?.Dispose();
+        _playerTwoMicMonitor?.Dispose();
+        _playerOneMicMonitor = null;
+        _playerTwoMicMonitor = null;
+    }
+
+    private void AppendDemucsLogLineLocked(string currentSong, string message)
+    {
+        var normalized = string.IsNullOrWhiteSpace(currentSong) || string.Equals(currentSong, "None", StringComparison.OrdinalIgnoreCase)
+            ? message.Trim()
+            : $"[{currentSong}] {message.Trim()}";
+
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return;
+        }
+
+        if (_demucsLogLines.Count > 0 && string.Equals(_demucsLogLines[^1], normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _demucsLogLines.Add(normalized);
+    }
+
     private void ApplyWindowSettings()
     {
         if (_window == IntPtr.Zero)
@@ -957,11 +1257,8 @@ public sealed class SdlShellApp : IDisposable
             return;
         }
 
-        if (_compositionTexture != IntPtr.Zero)
-        {
-            SDL.SDL_DestroyTexture(_compositionTexture);
-            _compositionTexture = IntPtr.Zero;
-        }
+        DestroyCompositionTextures();
+        DestroyCoverTextures();
 
         if (_renderer != IntPtr.Zero)
         {
@@ -985,39 +1282,91 @@ public sealed class SdlShellApp : IDisposable
         DiagnosticConsole.Info($"SDL renderer recreated. VSync {(_rendererUsesVSync ? "enabled" : "disabled")}.");
     }
 
-    private void EnsureCompositionTexture(int width, int height)
+    private void EnsureCompositionTextures(int width, int height)
     {
         if (_renderer == IntPtr.Zero || width <= 0 || height <= 0)
         {
             return;
         }
 
-        if (_compositionTexture != IntPtr.Zero)
+        if (_compositionTextures[0] != IntPtr.Zero)
         {
-            SDL.SDL_QueryTexture(_compositionTexture, out _, out _, out var textureWidth, out var textureHeight);
+            SDL.SDL_QueryTexture(_compositionTextures[0], out _, out _, out var textureWidth, out var textureHeight);
             if (textureWidth == width && textureHeight == height)
             {
                 return;
             }
 
-            SDL.SDL_DestroyTexture(_compositionTexture);
-            _compositionTexture = IntPtr.Zero;
+            DestroyCompositionTextures();
         }
 
-        _compositionTexture = SDL.SDL_CreateTexture(
-            _renderer,
-            SDL.SDL_PIXELFORMAT_RGBA8888,
-            (int)SDL.SDL_TextureAccess.SDL_TEXTUREACCESS_TARGET,
-            width,
-            height);
-
-        if (_compositionTexture == IntPtr.Zero)
+        for (var index = 0; index < CompositionBufferCount; index++)
         {
-            DiagnosticConsole.Warn("SDL composition texture creation failed: " + SDL.SDL_GetError());
+            _compositionTextures[index] = SDL.SDL_CreateTexture(
+                _renderer,
+                SDL.SDL_PIXELFORMAT_RGBA8888,
+                (int)SDL.SDL_TextureAccess.SDL_TEXTUREACCESS_TARGET,
+                width,
+                height);
+
+            if (_compositionTextures[index] == IntPtr.Zero)
+            {
+                DiagnosticConsole.Warn("SDL composition texture creation failed: " + SDL.SDL_GetError());
+                DestroyCompositionTextures();
+                return;
+            }
+
+            SDL.SDL_SetTextureBlendMode(_compositionTextures[index], SDL.SDL_BlendMode.SDL_BLENDMODE_NONE);
+        }
+
+        _compositionWriteIndex = 0;
+        _compositionDisplayIndex = -1;
+        DiagnosticConsole.Info($"SDL composition triple buffer created at {width}x{height}.");
+    }
+
+    private IntPtr GetCurrentCompositionWriteTexture()
+    {
+        return _compositionWriteIndex >= 0 && _compositionWriteIndex < _compositionTextures.Length
+            ? _compositionTextures[_compositionWriteIndex]
+            : IntPtr.Zero;
+    }
+
+    private IntPtr GetCompositionTextureForPresentation(IntPtr writeTexture)
+    {
+        if (_compositionDisplayIndex >= 0 &&
+            _compositionDisplayIndex < _compositionTextures.Length &&
+            _compositionTextures[_compositionDisplayIndex] != IntPtr.Zero)
+        {
+            return _compositionTextures[_compositionDisplayIndex];
+        }
+
+        return writeTexture;
+    }
+
+    private void AdvanceCompositionBuffer(IntPtr completedWriteTexture)
+    {
+        if (completedWriteTexture == IntPtr.Zero)
+        {
             return;
         }
 
-        SDL.SDL_SetTextureBlendMode(_compositionTexture, SDL.SDL_BlendMode.SDL_BLENDMODE_NONE);
+        _compositionDisplayIndex = _compositionWriteIndex;
+        _compositionWriteIndex = (_compositionWriteIndex + 1) % CompositionBufferCount;
+    }
+
+    private void DestroyCompositionTextures()
+    {
+        for (var index = 0; index < _compositionTextures.Length; index++)
+        {
+            if (_compositionTextures[index] != IntPtr.Zero)
+            {
+                SDL.SDL_DestroyTexture(_compositionTextures[index]);
+                _compositionTextures[index] = IntPtr.Zero;
+            }
+        }
+
+        _compositionWriteIndex = 0;
+        _compositionDisplayIndex = -1;
     }
 
     private List<Song> GetFilteredSongs(string search)
@@ -1037,6 +1386,13 @@ public sealed class SdlShellApp : IDisposable
     {
         var songs = GetFilteredSongs(_jukeboxSearch);
         var song = GetSelectedSong(songs, _jukeboxIndex);
+        _jukeboxService.SelectSong(song);
+    }
+
+    private void SyncSongBrowseSelection()
+    {
+        var songs = GetFilteredSongs(_songBrowseSearch);
+        var song = GetSelectedSong(songs, _songBrowseIndex);
         _jukeboxService.SelectSong(song);
     }
 
@@ -1068,6 +1424,8 @@ public sealed class SdlShellApp : IDisposable
     }
 
     private static double ClampVolume(double value) => Math.Clamp(value, 0, 100);
+
+    private static double ClampMicrophoneVolume(double value) => Math.Clamp(value, 0, 200);
 
     private static void DelayToFrameRate(long frameStartTimestamp)
     {
@@ -1127,12 +1485,20 @@ public sealed class SdlShellApp : IDisposable
 
     private void DrawSettingsRows(SDL.SDL_Rect panel)
     {
-        const int rowCount = 9;
-        var rowGap = 12;
-        var rowHeight = Math.Min(64, Math.Max(54, (panel.h - 52 - (rowGap * (rowCount - 1))) / rowCount));
+        const int rowCount = 14;
+        var rowGap = 8;
+        var rowHeight = Math.Min(56, Math.Max(42, (panel.h - 52 - (rowGap * (rowCount - 1))) / rowCount));
         var rowWidth = panel.w - 34;
         var x = panel.x + 17;
         var y = panel.y + 20;
+        var microphones = MicrophoneDeviceCatalog.GetCaptureDevices();
+        var playerOneMic = microphones.FirstOrDefault(device => device.Index == _settingsService.PlayerOneMicrophoneIndex)?.Name
+            ?? microphones.FirstOrDefault()?.Name
+            ?? "No microphone";
+        var playerTwoMic = microphones.FirstOrDefault(device => device.Index == _settingsService.PlayerTwoMicrophoneIndex)?.Name
+            ?? microphones.Skip(1).FirstOrDefault()?.Name
+            ?? microphones.FirstOrDefault()?.Name
+            ?? "No microphone";
 
         DrawSettingValueRow(x, y, rowWidth, rowHeight, 0, "Resolution", $"{_settingsService.SelectedResolution.Width} x {_settingsService.SelectedResolution.Height}");
         y += rowHeight + rowGap;
@@ -1146,11 +1512,21 @@ public sealed class SdlShellApp : IDisposable
         y += rowHeight + rowGap;
         DrawSliderRow(x, y, rowWidth, rowHeight, 5, "Playback Volume", _settingsService.PlaybackVolume, AccentGold());
         y += rowHeight + rowGap;
-        DrawSettingValueRow(x, y, rowWidth, rowHeight, 6, "Chart Sync", $"{_settingsService.ChartOffsetMilliseconds:+0;-0;0} ms");
+        DrawSettingValueRow(x, y, rowWidth, rowHeight, 6, "Player 1 Mic", playerOneMic);
         y += rowHeight + rowGap;
-        DrawActionRow(x, y, rowWidth, rowHeight, 7, "Reload Songs", "Refresh the in-memory library from disk.");
+        DrawMicrophoneGainRow(x, y, rowWidth, rowHeight, 7, "Player 1 Mic Volume", _settingsService.PlayerOneMicrophoneVolume, AccentRed(), _playerOneMicMonitor?.LevelPercent ?? 0d);
         y += rowHeight + rowGap;
-        DrawActionRow(x, y, rowWidth, rowHeight, 8, "Back", "Return to the main menu.");
+        DrawSettingValueRow(x, y, rowWidth, rowHeight, 8, "Player 2 Mic", playerTwoMic);
+        y += rowHeight + rowGap;
+        DrawMicrophoneGainRow(x, y, rowWidth, rowHeight, 9, "Player 2 Mic Volume", _settingsService.PlayerTwoMicrophoneVolume, SoftBlue(), _playerTwoMicMonitor?.LevelPercent ?? 0d);
+        y += rowHeight + rowGap;
+        DrawSettingValueRow(x, y, rowWidth, rowHeight, 10, "Chart Sync", $"{_settingsService.ChartOffsetMilliseconds:+0;-0;0} ms");
+        y += rowHeight + rowGap;
+        DrawActionRow(x, y, rowWidth, rowHeight, 11, "Reload Songs", "Refresh the in-memory library from disk.");
+        y += rowHeight + rowGap;
+        DrawActionRow(x, y, rowWidth, rowHeight, 12, "Run Demucs Against Songs", $"{_demucsBatchService.CountPendingSongs(_songMemoryStore.CurrentLibrary.Songs)} song(s) still need stems.");
+        y += rowHeight + rowGap;
+        DrawActionRow(x, y, rowWidth, rowHeight, 13, "Back", "Return to the main menu.");
     }
 
     private void DrawHeader(string title, string subtitle)
@@ -1221,6 +1597,26 @@ public sealed class SdlShellApp : IDisposable
         FillRect(knobRect, selected ? AccentGold() : White());
     }
 
+    private void DrawMicrophoneGainRow(int x, int y, int width, int height, int rowIndex, string label, double value, SDL.SDL_Color accent, double meterLevel)
+    {
+        DrawSliderRow(x, y, width, height, rowIndex, label, value, accent);
+
+        var rect = new SDL.SDL_Rect { x = x, y = y, w = width, h = height };
+        var meterWidth = 110;
+        var meterHeight = 12;
+        var meterX = rect.x + rect.w - meterWidth - 18;
+        var meterY = rect.y + height - 16;
+        var meterRect = new SDL.SDL_Rect { x = meterX, y = meterY, w = meterWidth, h = meterHeight };
+        FillRect(meterRect, new SDL.SDL_Color { r = 20, g = 30, b = 39, a = 255 });
+        DrawRect(meterRect, _settingsIndex == rowIndex ? AccentGold() : new SDL.SDL_Color { r = 74, g = 94, b = 108, a = 255 });
+
+        var fillWidth = (int)Math.Round((meterRect.w - 4) * Math.Clamp(meterLevel / 100d, 0d, 1d));
+        if (fillWidth > 0)
+        {
+            FillRect(new SDL.SDL_Rect { x = meterRect.x + 2, y = meterRect.y + 2, w = fillWidth, h = meterRect.h - 4 }, accent);
+        }
+    }
+
     private void DrawActionRow(int x, int y, int width, int height, int rowIndex, string label, string subtitle)
     {
         var rect = new SDL.SDL_Rect { x = x, y = y, w = width, h = height };
@@ -1287,17 +1683,51 @@ public sealed class SdlShellApp : IDisposable
             return;
         }
 
-        DrawText(_bodyFont, song.Title, x + 20, y + 20, White());
-        DrawText(_smallFont, song.Artist, x + 20, y + 58, SoftBlue());
-        DrawText(_smallFont, $"Notes: {song.PitchWindows.Count}", x + 20, y + 104, White());
-        DrawText(_smallFont, $"Type: {(song.IsDuet ? "Duet" : "Solo")}", x + 20, y + 122, AccentGold());
-        DrawText(_smallFont, $"Audio: {Path.GetFileName(song.MediaAssets.AudioFilePath ?? "missing")}", x + 20, y + 152, White());
-        DrawText(_smallFont, $"Video: {Path.GetFileName(song.MediaAssets.BackgroundVideoPath ?? "missing")}", x + 20, y + 182, White());
-        DrawText(_smallFont, $"UltraStar: {Path.GetFileName(song.MediaAssets.UltraStarFilePath ?? "missing")}", x + 20, y + 212, White());
+        var coverSize = Math.Min(width - 40, Math.Max(180, height / 2));
+        var coverRect = new SDL.SDL_Rect { x = x + 20, y = y + 20, w = coverSize, h = Math.Min(coverSize, height - 40) };
+        DrawCoverArt(song, coverRect);
+
+        var infoX = coverRect.x + coverRect.w + 22;
+        var infoWidth = rect.x + rect.w - infoX - 20;
+        DrawWrappedText(song.Title, infoX, y + 20, infoWidth, White());
+        DrawText(_smallFont, song.Artist, infoX, y + 74, SoftBlue());
+        DrawText(_smallFont, $"Notes: {song.PitchWindows.Count}", infoX, y + 118, White());
+        DrawText(_smallFont, $"Type: {(song.IsDuet ? "Duet" : "Solo")}", infoX, y + 146, AccentGold());
+        DrawText(_smallFont, $"Audio: {Path.GetFileName(song.MediaAssets.AudioFilePath ?? "missing")}", infoX, y + 188, White());
+        DrawText(_smallFont, $"Video: {Path.GetFileName(song.MediaAssets.BackgroundVideoPath ?? "missing")}", infoX, y + 218, White());
+        DrawText(_smallFont, $"UltraStar: {Path.GetFileName(song.MediaAssets.UltraStarFilePath ?? "missing")}", infoX, y + 248, White());
+        DrawText(_smallFont, $"Cover: {Path.GetFileName(song.MediaAssets.CoverImagePath ?? "missing")}", infoX, y + 278, White());
         if (showLaunchHint)
         {
             DrawText(_smallFont, "Enter launches gameplay.", x + 20, y + height - 36, AccentGold());
         }
+    }
+
+    private void DrawCoverArt(Song song, SDL.SDL_Rect rect)
+    {
+        FillRect(rect, new SDL.SDL_Color { r = 14, g = 20, b = 26, a = 255 });
+        DrawRect(rect, new SDL.SDL_Color { r = 72, g = 92, b = 104, a = 255 });
+
+        var texture = GetOrCreateCoverTexture(song.MediaAssets.CoverImagePath);
+        if (texture == IntPtr.Zero)
+        {
+            DrawCenteredText(_smallFont, "NO COVER", rect.x + rect.w / 2, rect.y + rect.h / 2 - 10, AccentGold());
+            DrawCenteredText(_smallFont, "cover.jpg", rect.x + rect.w / 2, rect.y + rect.h / 2 + 14, SoftBlue());
+            return;
+        }
+
+        SDL.SDL_QueryTexture(texture, out _, out _, out var textureWidth, out var textureHeight);
+        var scale = Math.Min(rect.w / (double)Math.Max(1, textureWidth), rect.h / (double)Math.Max(1, textureHeight));
+        var targetWidth = Math.Max(1, (int)Math.Round(textureWidth * scale));
+        var targetHeight = Math.Max(1, (int)Math.Round(textureHeight * scale));
+        var targetRect = new SDL.SDL_Rect
+        {
+            x = rect.x + (rect.w - targetWidth) / 2,
+            y = rect.y + (rect.h - targetHeight) / 2,
+            w = targetWidth,
+            h = targetHeight
+        };
+        SDL.SDL_RenderCopy(_renderer, texture, IntPtr.Zero, ref targetRect);
     }
 
     private void DrawWrappedText(string text, int x, int y, int maxWidth, SDL.SDL_Color color)
@@ -1326,6 +1756,148 @@ public sealed class SdlShellApp : IDisposable
         {
             DrawText(_bodyFont, line, x, lineY, color);
         }
+    }
+
+    private void DrawLogLines(IReadOnlyList<string> lines, int x, int y, int maxWidth, int maxHeight)
+    {
+        var lineHeight = 22;
+        var renderedLines = new List<string>();
+        foreach (var line in lines)
+        {
+            renderedLines.AddRange(WrapLogLine(line, maxWidth));
+        }
+
+        var visibleCount = Math.Max(1, maxHeight / lineHeight);
+        var startIndex = Math.Max(0, renderedLines.Count - visibleCount);
+        for (var index = startIndex; index < renderedLines.Count; index++)
+        {
+            var lineY = y + (index - startIndex) * lineHeight;
+            DrawText(_smallFont, renderedLines[index], x, lineY, White());
+        }
+    }
+
+    private IReadOnlyList<string> WrapLogLine(string text, int maxWidth)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return [string.Empty];
+        }
+
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0)
+        {
+            return [text];
+        }
+
+        var wrapped = new List<string>();
+        var current = string.Empty;
+        foreach (var word in words)
+        {
+            var candidate = string.IsNullOrWhiteSpace(current) ? word : $"{current} {word}";
+            if (!string.IsNullOrWhiteSpace(current) && MeasureTextWidth(_smallFont, candidate) > maxWidth)
+            {
+                wrapped.Add(current);
+                current = word;
+            }
+            else
+            {
+                current = candidate;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(current))
+        {
+            wrapped.Add(current);
+        }
+
+        return wrapped;
+    }
+
+    private IntPtr GetOrCreateCoverTexture(string? coverPath)
+    {
+        if (string.IsNullOrWhiteSpace(coverPath) || !File.Exists(coverPath))
+        {
+            return IntPtr.Zero;
+        }
+
+        var cachedKey = Path.GetFullPath(coverPath);
+        if (_coverTextures.TryGetValue(cachedKey, out var existingTexture) && existingTexture != IntPtr.Zero)
+        {
+            return existingTexture;
+        }
+
+        var bmpPath = EnsureCoverBmp(coverPath);
+        if (string.IsNullOrWhiteSpace(bmpPath) || !File.Exists(bmpPath))
+        {
+            return IntPtr.Zero;
+        }
+
+        var surface = SDL.SDL_LoadBMP(bmpPath);
+        if (surface == IntPtr.Zero)
+        {
+            return IntPtr.Zero;
+        }
+
+        var texture = SDL.SDL_CreateTextureFromSurface(_renderer, surface);
+        SDL.SDL_FreeSurface(surface);
+        if (texture == IntPtr.Zero)
+        {
+            return IntPtr.Zero;
+        }
+
+        _coverTextures[cachedKey] = texture;
+        return texture;
+    }
+
+    private string? EnsureCoverBmp(string coverPath)
+    {
+        try
+        {
+            Directory.CreateDirectory(_coverCacheRoot);
+            var lastWrite = File.GetLastWriteTimeUtc(coverPath).Ticks;
+            var hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes($"{coverPath}|{lastWrite}")));
+            var bmpPath = Path.Combine(_coverCacheRoot, $"{hash}.bmp");
+            if (File.Exists(bmpPath))
+            {
+                return bmpPath;
+            }
+
+            var ffmpegPath = SdlFfmpegRuntimeState.FfmpegExecutablePath;
+            if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath))
+            {
+                return null;
+            }
+
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = ffmpegPath,
+                Arguments = $"-y -loglevel error -i \"{coverPath}\" -vf scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:black \"{bmpPath}\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            });
+
+            process?.WaitForExit();
+            return File.Exists(bmpPath) ? bmpPath : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void DestroyCoverTextures()
+    {
+        foreach (var texture in _coverTextures.Values)
+        {
+            if (texture != IntPtr.Zero)
+            {
+                SDL.SDL_DestroyTexture(texture);
+            }
+        }
+
+        _coverTextures.Clear();
     }
 
     private void DrawProgressBar(int x, int y, int width, int height, double progress)

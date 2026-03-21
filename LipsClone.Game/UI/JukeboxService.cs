@@ -9,7 +9,9 @@ public sealed class JukeboxService
     private readonly SongMemoryStore _songMemoryStore;
     private readonly NotificationService _notificationService;
     private CancellationTokenSource? _playbackCts;
+    private Process? _previewProcess;
     private JukeboxPlaybackState _playbackState = JukeboxPlaybackState.Empty;
+    private bool _isPreviewEnabled;
 
     public JukeboxService(SongMemoryStore songMemoryStore, NotificationService notificationService)
     {
@@ -49,12 +51,35 @@ public sealed class JukeboxService
         }
 
         StopPlayback();
+        StopPreview();
         SelectedSong = song;
         SongChanged?.Invoke(this, song);
 
         if (song is not null)
         {
             _notificationService.Publish($"Focused '{song.Title}' in the jukebox.");
+            if (_isPreviewEnabled)
+            {
+                StartPreview(song);
+            }
+        }
+    }
+
+    public void SetPreviewEnabled(bool enabled)
+    {
+        if (_isPreviewEnabled == enabled)
+        {
+            return;
+        }
+
+        _isPreviewEnabled = enabled;
+        if (!enabled)
+        {
+            StopPreview();
+        }
+        else if (SelectedSong is not null)
+        {
+            StartPreview(SelectedSong);
         }
     }
 
@@ -66,6 +91,7 @@ public sealed class JukeboxService
             return;
         }
 
+        StopPreview();
         StopPlayback();
 
         _playbackCts = new CancellationTokenSource();
@@ -119,6 +145,31 @@ public sealed class JukeboxService
         _playbackCts.Dispose();
         _playbackCts = null;
         UpdatePlaybackState(JukeboxPlaybackState.Empty);
+    }
+
+    public void StopPreview()
+    {
+        if (_previewProcess is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_previewProcess.HasExited)
+            {
+                _previewProcess.Kill(entireProcessTree: true);
+            }
+        }
+        catch
+        {
+            // Best effort shutdown.
+        }
+        finally
+        {
+            _previewProcess.Dispose();
+            _previewProcess = null;
+        }
     }
 
     private void PublishPlaybackState(Song song, TimeSpan position, TimeSpan duration, bool launchedExternalMedia, bool isEndPause)
@@ -187,6 +238,56 @@ public sealed class JukeboxService
         catch
         {
             return false;
+        }
+    }
+
+    private void StartPreview(Song song)
+    {
+        StopPreview();
+
+        var mediaPath = ResolvePlayableMedia(song);
+        if (string.IsNullOrWhiteSpace(mediaPath) || !File.Exists(mediaPath))
+        {
+            return;
+        }
+
+        var ffplayPath = SdlFfmpegRuntimeState.FfplayExecutablePath;
+        if (!string.IsNullOrWhiteSpace(ffplayPath) && File.Exists(ffplayPath))
+        {
+            try
+            {
+                _previewProcess = Process.Start(new ProcessStartInfo
+                {
+                    FileName = ffplayPath,
+                    Arguments = $"-nodisp -autoexit -loglevel quiet -ss 00:00:20 -t 12 \"{mediaPath}\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
+                    CreateNoWindow = true
+                });
+                return;
+            }
+            catch
+            {
+                // Fall through to afplay.
+            }
+        }
+
+        try
+        {
+            _previewProcess = Process.Start(new ProcessStartInfo
+            {
+                FileName = "/usr/bin/afplay",
+                Arguments = $"\"{mediaPath}\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = false,
+                RedirectStandardError = false,
+                CreateNoWindow = true
+            });
+        }
+        catch
+        {
+            _previewProcess = null;
         }
     }
 }

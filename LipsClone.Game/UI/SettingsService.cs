@@ -34,6 +34,14 @@ public sealed class SettingsService
 
     public double ChartOffsetMilliseconds { get; private set; }
 
+    public int PlayerOneMicrophoneIndex { get; private set; }
+
+    public int PlayerTwoMicrophoneIndex { get; private set; } = 1;
+
+    public double PlayerOneMicrophoneVolume { get; private set; } = 100;
+
+    public double PlayerTwoMicrophoneVolume { get; private set; } = 100;
+
     public ResolutionOption SelectedResolution => _selectedResolution;
 
     public SettingsService()
@@ -89,6 +97,30 @@ public sealed class SettingsService
         SaveAndNotify();
     }
 
+    public void UpdatePlayerOneMicrophoneIndex(int value)
+    {
+        PlayerOneMicrophoneIndex = Math.Max(-1, value);
+        SaveAndNotify();
+    }
+
+    public void UpdatePlayerTwoMicrophoneIndex(int value)
+    {
+        PlayerTwoMicrophoneIndex = Math.Max(-1, value);
+        SaveAndNotify();
+    }
+
+    public void UpdatePlayerOneMicrophoneVolume(double value)
+    {
+        PlayerOneMicrophoneVolume = Math.Clamp(value, 0, 200);
+        SaveAndNotify();
+    }
+
+    public void UpdatePlayerTwoMicrophoneVolume(double value)
+    {
+        PlayerTwoMicrophoneVolume = Math.Clamp(value, 0, 200);
+        SaveAndNotify();
+    }
+
     private void SaveAndNotify()
     {
         SaveToDisk();
@@ -126,6 +158,10 @@ public sealed class SettingsService
             VoicesVolume = Math.Clamp(document.VoicesVolume, 0, 100);
             PlaybackVolume = Math.Clamp(document.PlaybackVolume, 0, 100);
             ChartOffsetMilliseconds = Math.Clamp(Math.Round(document.ChartOffsetMilliseconds), -1000, 1000);
+            PlayerOneMicrophoneIndex = Math.Max(-1, document.PlayerOneMicrophoneIndex);
+            PlayerTwoMicrophoneIndex = Math.Max(-1, document.PlayerTwoMicrophoneIndex);
+            PlayerOneMicrophoneVolume = Math.Clamp(document.PlayerOneMicrophoneVolume, 0, 200);
+            PlayerTwoMicrophoneVolume = Math.Clamp(document.PlayerTwoMicrophoneVolume, 0, 200);
             DiagnosticConsole.Info($"Loaded settings from '{_settingsFilePath}'.");
         }
         catch (Exception exception)
@@ -147,7 +183,11 @@ public sealed class SettingsService
                 MasterVolume = MasterVolume,
                 VoicesVolume = VoicesVolume,
                 PlaybackVolume = PlaybackVolume,
-                ChartOffsetMilliseconds = ChartOffsetMilliseconds
+                ChartOffsetMilliseconds = ChartOffsetMilliseconds,
+                PlayerOneMicrophoneIndex = PlayerOneMicrophoneIndex,
+                PlayerTwoMicrophoneIndex = PlayerTwoMicrophoneIndex,
+                PlayerOneMicrophoneVolume = PlayerOneMicrophoneVolume,
+                PlayerTwoMicrophoneVolume = PlayerTwoMicrophoneVolume
             };
 
             var json = JsonSerializer.Serialize(document, SerializerOptions);
@@ -176,5 +216,13 @@ public sealed class SettingsService
         public double PlaybackVolume { get; set; } = 74;
 
         public double ChartOffsetMilliseconds { get; set; }
+
+        public int PlayerOneMicrophoneIndex { get; set; }
+
+        public int PlayerTwoMicrophoneIndex { get; set; } = 1;
+
+        public double PlayerOneMicrophoneVolume { get; set; } = 100;
+
+        public double PlayerTwoMicrophoneVolume { get; set; } = 100;
     }
 }

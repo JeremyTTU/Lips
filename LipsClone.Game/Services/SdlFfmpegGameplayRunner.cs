@@ -34,6 +34,16 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
     private long _embeddedLastRenderTimestamp;
     private double _embeddedSmoothedRenderFps;
 
+    private static TimeSpan ResolveChartOffset(GameplayLaunchContext context)
+    {
+        if (context.ChartOffsetProvider is not null)
+        {
+            return context.ChartOffsetProvider();
+        }
+
+        return context.ChartOffset;
+    }
+
     public event EventHandler<string>? StatusChanged;
 
     public event EventHandler? Completed;
@@ -146,7 +156,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         _embeddedTitleFont = OpenFont(42);
         _embeddedBodyFont = OpenFont(24);
         DiagnosticConsole.Info($"Embedded gameplay video bootstrap for '{context.Song.Title}' by '{context.Song.Artist}'.");
-        _embeddedAudioPlayback = AudioPlaybackState.TryCreate(context.Song);
+        _embeddedAudioPlayback = AudioPlaybackState.TryCreate(context.Song, context.GetEffectivePlaybackVolume());
         _embeddedPerformanceState = GameplayPerformanceState.TryCreate(context);
 
         _embeddedDecoder = VideoDecoderState.TryCreate(context.Song);
@@ -193,8 +203,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             : isPreroll
             ? TimeSpan.Zero
             : _embeddedAudioPlayback?.Position ?? MaxZero(elapsed - countdownDuration);
-        var chartOffset = TimeSpan.Zero;
-        var chartTime = mediaTime;
+        var chartOffset = ResolveChartOffset(_embeddedContext);
+        var chartTime = mediaTime + chartOffset;
         _embeddedPerformanceState?.Update(chartTime);
 
         if (_embeddedDecoder is not null && !_embeddedAwaitingResultsAcknowledgement)
@@ -509,7 +519,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
             titleFont = OpenFont(42);
             bodyFont = OpenFont(24);
-            audioPlayback = AudioPlaybackState.TryCreate(context.Song);
+            audioPlayback = AudioPlaybackState.TryCreate(context.Song, context.GetEffectivePlaybackVolume());
             performanceState = GameplayPerformanceState.TryCreate(context);
 
             decoder = VideoDecoderState.TryCreate(context.Song);
@@ -575,8 +585,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     : isPreroll
                     ? TimeSpan.Zero
                     : audioPlayback?.Position ?? MaxZero(elapsed - countdownDuration);
-                var chartOffset = TimeSpan.Zero;
-                var chartTime = mediaTime;
+                var chartOffset = ResolveChartOffset(context);
+                var chartTime = mediaTime + chartOffset;
                 performanceState?.Update(chartTime);
                 if (!awaitingResultsAcknowledgement && mediaTime > context.Song.Duration + TimeSpan.FromSeconds(2))
                 {
@@ -749,8 +759,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             DrawHud(renderer, titleFont, context.PlayerTwoName, performanceState?.PlayerTwo?.ScoreDisplay ?? "0000000", gameplayRect.x + horizontalMargin, outputHeight - Math.Max(54, outputHeight / 12), new SDL.SDL_Color { r = 74, g = 214, b = 255, a = 255 });
         }
 
-        DrawPianoRoll(renderer, bodyFont, context.Song, chartTime, true, new SDL.SDL_Color { r = 255, g = 92, b = 136, a = 255 }, true, gameplayRect, VocalPart.PlayerOne, performanceState?.PlayerOne);
-        DrawPianoRoll(renderer, bodyFont, context.Song, chartTime, false, new SDL.SDL_Color { r = 88, g = 224, b = 255, a = 255 }, context.ShowPlayerTwo, gameplayRect, VocalPart.PlayerTwo, performanceState?.PlayerTwo);
+        DrawPianoRoll(renderer, bodyFont, context.Song, chartTime, true, new SDL.SDL_Color { r = 255, g = 92, b = 136, a = 255 }, true, gameplayRect, VocalPart.PlayerOne, performanceState?.PlayerOne, isSoloLayout: !context.ShowPlayerTwo);
+        DrawPianoRoll(renderer, bodyFont, context.Song, chartTime, false, new SDL.SDL_Color { r = 88, g = 224, b = 255, a = 255 }, context.ShowPlayerTwo, gameplayRect, VocalPart.PlayerTwo, performanceState?.PlayerTwo, isSoloLayout: false);
         DrawLyrics(renderer, titleFont, bodyFont, context, chartTime, gameplayRect);
         if (context.ShowSyncDebugOverlay)
         {
@@ -869,7 +879,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         DrawTextWithShadow(renderer, font, score, x + 28 + nameWidth + 34, y, White(), new SDL.SDL_Color { r = 0, g = 0, b = 0, a = 180 });
     }
 
-    private static void DrawPianoRoll(IntPtr renderer, IntPtr lyricFont, Song song, TimeSpan currentTime, bool isTop, SDL.SDL_Color accent, bool visible, SDL.SDL_Rect gameplayRect, VocalPart lanePart, PlayerPerformanceState? performanceState)
+    private static void DrawPianoRoll(IntPtr renderer, IntPtr lyricFont, Song song, TimeSpan currentTime, bool isTop, SDL.SDL_Color accent, bool visible, SDL.SDL_Rect gameplayRect, VocalPart lanePart, PlayerPerformanceState? performanceState, bool isSoloLayout)
     {
         if (!visible && !isTop)
         {
@@ -880,7 +890,9 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         var laneLeft = gameplayRect.x + Math.Max(10, gameplayRect.w / 60);
         var laneWidth = gameplayRect.w - (laneLeft - gameplayRect.x) * 2;
         var laneHeight = Math.Max(124, gameplayRect.h / 5);
-        var laneTop = isTop
+        var laneTop = isSoloLayout
+            ? (gameplayRect.h - laneHeight) / 2 - Math.Max(24, gameplayRect.h / 18)
+            : isTop
             ? Math.Max(86, gameplayRect.h / 8)
             : gameplayRect.h - laneHeight - Math.Max(90, gameplayRect.h / 8);
 
@@ -906,29 +918,22 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         }
 
         var phraseGroups = BuildLanePhrases(laneNotes);
+        var phraseDisplayRanges = BuildPhraseDisplayRanges(phraseGroups);
         var pixelsPerSecond = Math.Max(144d, gameplayRect.w * 0.155);
         var centerX = laneLeft + (int)(laneWidth * 0.32);
         var fallbackMinPitch = laneNotes.Min(n => n.TargetPitch) - 2;
         var fallbackMaxPitch = laneNotes.Max(n => n.TargetPitch) + 2;
-        var activeRangeMinPitch = fallbackMinPitch;
-        var activeRangeMaxPitch = fallbackMaxPitch;
-        var foundActiveRange = false;
+        var activeDisplayRange = ResolveDisplayRangeForTime(phraseGroups, phraseDisplayRanges, currentTime, fallbackMinPitch, fallbackMaxPitch);
 
         SDL.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, accent.a);
 
-        foreach (var phrase in phraseGroups)
+        for (var phraseIndex = 0; phraseIndex < phraseGroups.Count; phraseIndex++)
         {
-            var phraseMinPitch = phrase.Min(note => note.TargetPitch) - 2;
-            var phraseMaxPitch = phrase.Max(note => note.TargetPitch) + 2;
+            var phrase = phraseGroups[phraseIndex];
+            var displayRange = phraseDisplayRanges[phraseIndex];
+            var phraseMinPitch = displayRange.MinPitch;
+            var phraseMaxPitch = displayRange.MaxPitch;
             var phrasePitchRange = Math.Max(1, phraseMaxPitch - phraseMinPitch);
-            var phraseStart = phrase[0].StartTime;
-            var phraseEnd = phrase[^1].StartTime + phrase[^1].Duration;
-            if (!foundActiveRange && currentTime >= phraseStart - TimeSpan.FromSeconds(1.25) && currentTime <= phraseEnd + TimeSpan.FromSeconds(0.25))
-            {
-                activeRangeMinPitch = phraseMinPitch;
-                activeRangeMaxPitch = phraseMaxPitch;
-                foundActiveRange = true;
-            }
 
             foreach (var note in phrase)
             {
@@ -941,7 +946,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 }
 
                 var relativePitch = (note.TargetPitch - phraseMinPitch) / (double)phrasePitchRange;
-                var noteY = laneTop + laneHeight - 28 - (int)(relativePitch * (laneHeight - 42));
+                var noteY = GetPitchTrackY(laneTop, laneHeight, relativePitch);
                 var glow = new SDL.SDL_Rect { x = noteX - 3, y = noteY - 3, w = noteWidth + 6, h = 28 };
                 FillRect(renderer, glow, new SDL.SDL_Color { r = accent.r, g = accent.g, b = accent.b, a = 64 });
                 var rect = new SDL.SDL_Rect { x = noteX, y = noteY, w = noteWidth, h = 22 };
@@ -1000,14 +1005,51 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
         if (performanceState?.LatestPitch is { HasPitch: true } latestPitch)
         {
-            var activeRange = Math.Max(1, activeRangeMaxPitch - activeRangeMinPitch);
-            var relativePitch = Math.Clamp((latestPitch.MidiPitch - activeRangeMinPitch) / activeRange, 0d, 1d);
-            var starY = laneTop + laneHeight - 28 - (int)(relativePitch * (laneHeight - 42));
+            var activeRange = Math.Max(1, activeDisplayRange.MaxPitch - activeDisplayRange.MinPitch);
+            var relativePitch = Math.Clamp((latestPitch.MidiPitch - activeDisplayRange.MinPitch) / activeRange, 0d, 1d);
+            var starY = GetPitchTrackY(laneTop, laneHeight, relativePitch);
             var starColor = performanceState.IsCurrentPitchCorrect
                 ? new SDL.SDL_Color { r = 255, g = 222, b = 92, a = 255 }
                 : new SDL.SDL_Color { r = 255, g = 255, b = 255, a = 245 };
             DrawPitchStar(renderer, centerX, starY + 11, 13, starColor);
         }
+
+        DrawPhrasePopup(renderer, lyricFont, performanceState?.GetActivePhrasePopup(currentTime), centerX, laneTop, laneHeight, isTop, accent);
+    }
+
+    private static void DrawPhrasePopup(
+        IntPtr renderer,
+        IntPtr font,
+        PhrasePopupState? popup,
+        int hitX,
+        int laneTop,
+        int laneHeight,
+        bool isTopLane,
+        SDL.SDL_Color accent)
+    {
+        if (popup is not PhrasePopupState popupValue)
+        {
+            return;
+        }
+
+        var fadeDuration = TimeSpan.FromSeconds(1.75);
+        var elapsed = popupValue.Elapsed;
+        if (elapsed < TimeSpan.Zero || elapsed > fadeDuration)
+        {
+            return;
+        }
+
+        var progress = Math.Clamp(elapsed.TotalMilliseconds / fadeDuration.TotalMilliseconds, 0d, 1d);
+        var alpha = (byte)Math.Round((1d - progress) * 255d);
+        var drift = (int)Math.Round(progress * 18d);
+        var y = isTopLane
+            ? laneTop + laneHeight + 18 + drift
+            : laneTop - 40 - drift;
+
+        var glowColor = WithAlpha(accent, (byte)Math.Min(180, (int)alpha));
+        var textColor = WithAlpha(new SDL.SDL_Color { r = 255, g = 244, b = 176, a = 255 }, alpha);
+        DrawCenteredText(renderer, font, popupValue.Rating, hitX, y, glowColor);
+        DrawCenteredText(renderer, font, popupValue.Rating, hitX, y - 1, textColor);
     }
 
     private static void DrawLyrics(IntPtr renderer, IntPtr titleFont, IntPtr bodyFont, GameplayLaunchContext context, TimeSpan currentTime, SDL.SDL_Rect gameplayRect)
@@ -1016,11 +1058,12 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         var laneHeight = Math.Max(124, gameplayRect.h / 5);
         var topLaneTop = Math.Max(86, gameplayRect.h / 8);
         var bottomLaneTop = gameplayRect.h - laneHeight - Math.Max(90, gameplayRect.h / 8);
+        var soloLaneTop = (gameplayRect.h - laneHeight) / 2 - Math.Max(24, gameplayRect.h / 18);
         var lineGap = Math.Max(50, gameplayRect.h / 18);
         var laneLyricGap = Math.Max(28, gameplayRect.h / 28);
         var duetTopY = topLaneTop + laneHeight + laneLyricGap;
         var duetBottomY = bottomLaneTop - laneLyricGap - lineGap;
-        var soloTopY = gameplayRect.y + gameplayRect.h / 2 - lineGap / 2;
+        var soloTopY = soloLaneTop + laneHeight + laneLyricGap;
         var playerOneColor = new SDL.SDL_Color { r = 255, g = 108, b = 146, a = 255 };
         var playerTwoColor = new SDL.SDL_Color { r = 96, g = 220, b = 255, a = 255 };
 
@@ -1444,6 +1487,73 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         return phrases;
     }
 
+    private static IReadOnlyList<PhraseDisplayRange> BuildPhraseDisplayRanges(IReadOnlyList<IReadOnlyList<PitchWindow>> phrases)
+    {
+        var ranges = new PhraseDisplayRange[phrases.Count];
+        for (var index = 0; index < phrases.Count; index++)
+        {
+            var currentMin = phrases[index].Min(note => note.TargetPitch) - 2;
+            var currentMax = phrases[index].Max(note => note.TargetPitch) + 2;
+
+            var neighborhoodMin = currentMin;
+            var neighborhoodMax = currentMax;
+            for (var neighborIndex = Math.Max(0, index - 1); neighborIndex <= Math.Min(phrases.Count - 1, index + 1); neighborIndex++)
+            {
+                neighborhoodMin = Math.Min(neighborhoodMin, phrases[neighborIndex].Min(note => note.TargetPitch) - 2);
+                neighborhoodMax = Math.Max(neighborhoodMax, phrases[neighborIndex].Max(note => note.TargetPitch) + 2);
+            }
+
+            var blendedMin = (int)Math.Floor(currentMin * 0.7 + neighborhoodMin * 0.3);
+            var blendedMax = (int)Math.Ceiling(currentMax * 0.7 + neighborhoodMax * 0.3);
+            ranges[index] = new PhraseDisplayRange(
+                Math.Min(currentMin, blendedMin),
+                Math.Max(currentMax, blendedMax));
+        }
+
+        return ranges;
+    }
+
+    private static PhraseDisplayRange ResolveDisplayRangeForTime(
+        IReadOnlyList<IReadOnlyList<PitchWindow>> phrases,
+        IReadOnlyList<PhraseDisplayRange> displayRanges,
+        TimeSpan currentTime,
+        int fallbackMinPitch,
+        int fallbackMaxPitch)
+    {
+        if (phrases.Count == 0 || displayRanges.Count == 0)
+        {
+            return new PhraseDisplayRange(fallbackMinPitch, fallbackMaxPitch);
+        }
+
+        var bestIndex = 0;
+        var bestDistance = double.MaxValue;
+        for (var index = 0; index < phrases.Count; index++)
+        {
+            var phrase = phrases[index];
+            var phraseStart = phrase[0].StartTime - TimeSpan.FromSeconds(1.25);
+            var phraseEnd = phrase[^1].StartTime + phrase[^1].Duration + TimeSpan.FromSeconds(0.25);
+            if (currentTime >= phraseStart && currentTime <= phraseEnd)
+            {
+                return displayRanges[index];
+            }
+
+            var phraseMidpoint = phrase[0].StartTime + TimeSpan.FromTicks((phrase[^1].StartTime + phrase[^1].Duration - phrase[0].StartTime).Ticks / 2);
+            var distance = Math.Abs((currentTime - phraseMidpoint).TotalMilliseconds);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                bestIndex = index;
+            }
+        }
+
+        return displayRanges[bestIndex];
+    }
+
+    private static int GetPitchTrackY(int laneTop, int laneHeight, double relativePitch)
+    {
+        return laneTop + laneHeight - 28 - (int)(Math.Clamp(relativePitch, 0d, 1d) * (laneHeight - 42));
+    }
+
     private static string NormalizeLyric(string lyric)
     {
         if (string.IsNullOrWhiteSpace(lyric))
@@ -1656,21 +1766,6 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         DiagnosticConsole.Info(message);
     }
 
-    private static string? ResolveAudioPath(Song song)
-    {
-        if (!string.IsNullOrWhiteSpace(song.MediaAssets.AudioFilePath) && File.Exists(song.MediaAssets.AudioFilePath))
-        {
-            return song.MediaAssets.AudioFilePath;
-        }
-
-        if (!string.IsNullOrWhiteSpace(song.MediaAssets.BackgroundVideoPath) && File.Exists(song.MediaAssets.BackgroundVideoPath))
-        {
-            return song.MediaAssets.BackgroundVideoPath;
-        }
-
-        return null;
-    }
-
     private static SDL.SDL_Color White() => new() { r = 255, g = 255, b = 255, a = 255 };
 
     private static TimeSpan MaxZero(TimeSpan value) => value < TimeSpan.Zero ? TimeSpan.Zero : value;
@@ -1746,9 +1841,9 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
         public static GameplayPerformanceState TryCreate(GameplayLaunchContext context)
         {
-            var playerOne = PlayerPerformanceState.TryCreate(context.Song, VocalPart.PlayerOne, microphoneIndex: 0, "PLAYER 1", allowCapture: true);
+            var playerOne = PlayerPerformanceState.TryCreate(context.Song, VocalPart.PlayerOne, context.PlayerOneMicrophoneIndex, context.GetEffectiveVoiceVolume(isPlayerTwo: false), "PLAYER 1", allowCapture: true);
             var playerTwo = context.ShowPlayerTwo
-                ? PlayerPerformanceState.TryCreate(context.Song, VocalPart.PlayerTwo, microphoneIndex: 1, "PLAYER 2", allowCapture: true)
+                ? PlayerPerformanceState.TryCreate(context.Song, VocalPart.PlayerTwo, context.PlayerTwoMicrophoneIndex, context.GetEffectiveVoiceVolume(isPlayerTwo: true), "PLAYER 2", allowCapture: true)
                 : null;
             return new GameplayPerformanceState(playerOne, playerTwo);
         }
@@ -1779,16 +1874,20 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         private readonly IReadOnlyList<IReadOnlyList<PitchWindow>> _phrases;
         private readonly MicrophoneCaptureState? _microphone;
         private readonly string _label;
+        private readonly TimeSpan[] _phraseEndTimes;
         private TimeSpan _lastUpdateTime = TimeSpan.Zero;
         private bool _hasUpdateTime;
         private int _lastFinalizedIndex = -1;
+        private int _lastCompletedPhraseIndex = -1;
         private int _streak;
+        private PhrasePopupState? _activePhrasePopup;
 
         private PlayerPerformanceState(string label, IReadOnlyList<PitchWindow> laneNotes, MicrophoneCaptureState? microphone)
         {
             _label = label;
             _laneNotes = laneNotes;
             _phrases = BuildLanePhrases(laneNotes);
+            _phraseEndTimes = _phrases.Select(phrase => phrase[^1].StartTime + phrase[^1].Duration).ToArray();
             _microphone = microphone;
             _noteStates = laneNotes.ToDictionary(note => note, _ => new NotePerformanceState());
         }
@@ -1803,10 +1902,10 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
         public string ScoreDisplay => Score.ToString("D7");
 
-        public static PlayerPerformanceState TryCreate(Song song, VocalPart lanePart, int microphoneIndex, string label, bool allowCapture)
+        public static PlayerPerformanceState TryCreate(Song song, VocalPart lanePart, int microphoneIndex, double microphoneVolume, string label, bool allowCapture)
         {
             var laneNotes = GetLaneNotes(song, lanePart, lanePart != VocalPart.PlayerTwo || allowCapture).ToArray();
-            var microphone = allowCapture ? MicrophoneCaptureState.TryCreate(microphoneIndex, label) : null;
+            var microphone = allowCapture ? MicrophoneCaptureState.TryCreate(microphoneIndex, label, microphoneVolume) : null;
             return new PlayerPerformanceState(label, laneNotes, microphone);
         }
 
@@ -1848,6 +1947,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             }
 
             FinalizeEndedNotes(chartTime);
+            UpdatePhraseCompletionPopup(chartTime);
             IsCurrentPitchCorrect = isCorrect;
             _lastUpdateTime = chartTime;
             _hasUpdateTime = true;
@@ -1861,6 +1961,16 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         public void Dispose()
         {
             _microphone?.Dispose();
+        }
+
+        public PhrasePopupState? GetActivePhrasePopup(TimeSpan chartTime)
+        {
+            if (_activePhrasePopup is null)
+            {
+                return null;
+            }
+
+            return _activePhrasePopup.Value with { Elapsed = chartTime - _activePhrasePopup.Value.ShownAt };
         }
 
         public void FinalizeAll(TimeSpan chartTime)
@@ -1963,6 +2073,21 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             }
 
             return (int)Math.Round(1000d * coverage * (0.60d + accuracy * 0.40d));
+        }
+
+        private void UpdatePhraseCompletionPopup(TimeSpan chartTime)
+        {
+            for (var phraseIndex = _lastCompletedPhraseIndex + 1; phraseIndex < _phrases.Count; phraseIndex++)
+            {
+                if (chartTime < _phraseEndTimes[phraseIndex])
+                {
+                    break;
+                }
+
+                var summary = BuildPhraseSummary(_phrases[phraseIndex]);
+                _activePhrasePopup = new PhrasePopupState(summary.Rating, chartTime, TimeSpan.Zero);
+                _lastCompletedPhraseIndex = phraseIndex;
+            }
         }
 
         private static double GetRegisterFlexiblePitchDelta(double detectedMidiPitch, int targetMidiPitch)
@@ -2093,30 +2218,33 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         private readonly uint _audioDeviceId;
         private readonly string _deviceName;
         private readonly float[] _sampleHistory = new float[CaptureWindowSize * 4];
+        private double _gainMultiplier;
+        private readonly int _resolvedDeviceIndex;
         private int _sampleHistoryCount;
         private int _samplesSinceLastAnalysis;
 
-        private MicrophoneCaptureState(uint audioDeviceId, string deviceName)
+        private MicrophoneCaptureState(uint audioDeviceId, string deviceName, int resolvedDeviceIndex, double gainPercent)
         {
             _audioDeviceId = audioDeviceId;
             _deviceName = deviceName;
+            _resolvedDeviceIndex = resolvedDeviceIndex;
+            _gainMultiplier = Math.Max(0d, gainPercent) / 100d;
         }
 
         public MicPitchSample LatestPitch { get; private set; } = MicPitchSample.None;
 
-        public static MicrophoneCaptureState? TryCreate(int preferredCaptureIndex, string label)
+        public static MicrophoneCaptureState? TryCreate(int preferredCaptureIndex, string label, double gainPercent)
         {
-            EnsureAudioSubsystem();
-
-            var deviceCount = SDL.SDL_GetNumAudioDevices(1);
-            if (deviceCount <= 0)
+            MicrophoneDeviceCatalog.EnsureAudioSubsystem();
+            var devices = MicrophoneDeviceCatalog.GetCaptureDevices();
+            if (devices.Count == 0)
             {
                 DiagnosticConsole.Warn($"No capture microphones were detected for {label}.");
                 return null;
             }
 
-            var resolvedIndex = Math.Clamp(preferredCaptureIndex, 0, deviceCount - 1);
-            var deviceName = SDL.SDL_GetAudioDeviceName(resolvedIndex, 1);
+            var resolvedDevice = devices.FirstOrDefault(device => device.Index == preferredCaptureIndex) ?? devices[0];
+            var deviceName = resolvedDevice.Name;
             var desired = new SDL.SDL_AudioSpec
             {
                 freq = CaptureSampleRate,
@@ -2135,8 +2263,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             }
 
             SDL.SDL_PauseAudioDevice(audioDeviceId, 0);
-            DiagnosticConsole.Info($"Listening to microphone {resolvedIndex + 1} for {label}: '{deviceName}' ({obtained.freq} Hz, {obtained.channels} channel(s), format=0x{obtained.format:X}).");
-            return new MicrophoneCaptureState(audioDeviceId, deviceName);
+            DiagnosticConsole.Info($"Listening to microphone {resolvedDevice.Index + 1} for {label}: '{deviceName}' ({obtained.freq} Hz, {obtained.channels} channel(s), format=0x{obtained.format:X}, gain={gainPercent:0}%).");
+            return new MicrophoneCaptureState(audioDeviceId, deviceName, resolvedDevice.Index, gainPercent);
         }
 
         public void Update()
@@ -2163,6 +2291,14 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             var floatCount = dequeuedBytes / sizeof(float);
             var floatSamples = new float[floatCount];
             Buffer.BlockCopy(rawBytes, 0, floatSamples, 0, floatCount * sizeof(float));
+            if (_gainMultiplier != 1d)
+            {
+                for (var index = 0; index < floatSamples.Length; index++)
+                {
+                    floatSamples[index] = (float)Math.Clamp(floatSamples[index] * _gainMultiplier, -1d, 1d);
+                }
+            }
+
             AppendSamples(floatSamples);
 
             if (_sampleHistoryCount >= CaptureWindowSize && _samplesSinceLastAnalysis >= CaptureHopSize)
@@ -2337,10 +2473,20 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
         public bool IsFinished => _started && _audioDeviceId != 0 && SDL.SDL_GetQueuedAudioSize(_audioDeviceId) == 0;
 
-        public static AudioPlaybackState? TryCreate(Song song)
+        public static AudioPlaybackState? TryCreate(Song song, double playbackVolumePercent)
         {
-            var audioPath = ResolveAudioPath(song);
-            if (string.IsNullOrWhiteSpace(audioPath) || !File.Exists(audioPath))
+            VocalSeparationResult separationResult;
+            try
+            {
+                separationResult = new VocalSeparationService().ResolvePlaybackAudio(song);
+            }
+            catch (Exception exception)
+            {
+                DiagnosticConsole.Warn($"Vocal separation resolve failed for '{song.Title}': {exception.Message}");
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(separationResult.AudioPath) || !File.Exists(separationResult.AudioPath))
             {
                 DiagnosticConsole.Warn("No playable audio file was found for this song.");
                 return null;
@@ -2348,12 +2494,14 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
             EnsureAudioSubsystem();
 
-            var pcmBytes = DecodeAudioToPcm(audioPath, song.Title);
+            var pcmBytes = DecodeAudioToPcm(separationResult.AudioPath, song.Title);
             if (pcmBytes.Length == 0)
             {
                 DiagnosticConsole.Warn($"Decoded zero PCM bytes for '{song.Title}'.");
                 return null;
             }
+
+            pcmBytes = ApplyOutputGain(pcmBytes, playbackVolumePercent);
 
             var desired = new SDL.SDL_AudioSpec
             {
@@ -2385,7 +2533,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             var queueChunkDuration = obtained.freq > 0 && obtained.samples > 0
                 ? TimeSpan.FromSeconds(obtained.samples / (double)obtained.freq)
                 : TimeSpan.FromMilliseconds(20);
-            DiagnosticConsole.Info($"Prepared SDL gameplay audio for '{song.Title}'. bytes={pcmBytes.Length}, freq={obtained.freq}, channels={obtained.channels}, format=0x{obtained.format:X}, bytesPerSecond={bytesPerSecond}.");
+            DiagnosticConsole.Info($"Prepared SDL gameplay audio for '{song.Title}' using {separationResult.Mode}. bytes={pcmBytes.Length}, freq={obtained.freq}, channels={obtained.channels}, format=0x{obtained.format:X}, bytesPerSecond={bytesPerSecond}, volume={playbackVolumePercent:0}%.");
             return new AudioPlaybackState(audioDeviceId, obtained, pcmBytes, bytesPerSecond, queueChunkDuration);
         }
 
@@ -2664,6 +2812,28 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 _ => 2
             };
         }
+
+        private static byte[] ApplyOutputGain(byte[] pcmBytes, double playbackVolumePercent)
+        {
+            var gain = Math.Clamp(playbackVolumePercent / 100d, 0d, 2d);
+            if (Math.Abs(gain - 1d) < 0.001d)
+            {
+                return pcmBytes;
+            }
+
+            var adjusted = new byte[pcmBytes.Length];
+            for (var index = 0; index <= pcmBytes.Length - 2; index += 2)
+            {
+                var sample = BitConverter.ToInt16(pcmBytes, index);
+                var scaled = Math.Clamp((int)Math.Round(sample * gain), short.MinValue, short.MaxValue);
+                var bytes = BitConverter.GetBytes((short)scaled);
+                adjusted[index] = bytes[0];
+                adjusted[index + 1] = bytes[1];
+            }
+
+            return adjusted;
+        }
+
     }
 
     private sealed class VideoDecoderState : IDisposable
@@ -3027,11 +3197,36 @@ public sealed class GameplayLaunchContext
 
     public required bool ShowPlayerTwo { get; init; }
 
+    public int PlayerOneMicrophoneIndex { get; init; }
+
+    public int PlayerTwoMicrophoneIndex { get; init; } = 1;
+
+    public double PlayerOneMicrophoneVolume { get; init; } = 100;
+
+    public double PlayerTwoMicrophoneVolume { get; init; } = 100;
+
+    public double MasterVolume { get; init; } = 100;
+
+    public double VoicesVolume { get; init; } = 100;
+
+    public double PlaybackVolume { get; init; } = 100;
+
     public TimeSpan ChartOffset { get; init; } = TimeSpan.Zero;
 
     public Func<TimeSpan>? ChartOffsetProvider { get; init; }
 
     public bool ShowSyncDebugOverlay { get; init; }
+
+    public double GetEffectivePlaybackVolume()
+    {
+        return Math.Clamp((MasterVolume / 100d) * (PlaybackVolume / 100d) * 100d, 0d, 100d);
+    }
+
+    public double GetEffectiveVoiceVolume(bool isPlayerTwo)
+    {
+        var perPlayerMicrophoneVolume = isPlayerTwo ? PlayerTwoMicrophoneVolume : PlayerOneMicrophoneVolume;
+        return Math.Clamp((MasterVolume / 100d) * (VoicesVolume / 100d) * perPlayerMicrophoneVolume, 0d, 200d);
+    }
 }
 
 internal sealed record LyricPhrase(
@@ -3062,6 +3257,15 @@ internal readonly record struct PhrasePerformanceSummary(
     string Rating,
     double Coverage,
     double Accuracy);
+
+internal readonly record struct PhrasePopupState(
+    string Rating,
+    TimeSpan ShownAt,
+    TimeSpan Elapsed);
+
+internal readonly record struct PhraseDisplayRange(
+    int MinPitch,
+    int MaxPitch);
 
 internal readonly record struct PlayerPerformanceSummary(
     string ScoreDisplay,
