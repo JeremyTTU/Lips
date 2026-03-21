@@ -37,6 +37,7 @@ public sealed class SongAssetLoader
             document.Artist,
             document.PitchWindows,
             new SongMediaAssets(document.BackgroundVideoPath, document.AudioFilePath, Path.GetFullPath(ultraStarPath)),
+            document.Bpm,
             document.Gap,
             document.VideoGap);
     }

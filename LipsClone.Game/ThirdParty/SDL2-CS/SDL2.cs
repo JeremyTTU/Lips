@@ -5488,6 +5488,15 @@ namespace SDL2
 
 		/* dev refers to an SDL_AudioDeviceID */
 		[DllImport(nativeLibName, CallingConvention = CallingConvention.Cdecl)]
+		public static extern uint SDL_DequeueAudio(
+			uint dev,
+			[Out()] [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.U1, SizeParamIndex = 2)]
+				byte[] data,
+			uint len
+		);
+
+		/* dev refers to an SDL_AudioDeviceID */
+		[DllImport(nativeLibName, CallingConvention = CallingConvention.Cdecl)]
 		public static extern void SDL_ClearQueuedAudio(uint dev);
 
 		/* dev refers to an SDL_AudioDeviceID */

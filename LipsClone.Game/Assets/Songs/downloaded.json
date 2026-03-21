@@ -1,5 +1,21 @@
 [
   {
+    "apiId": 9684,
+    "artist": "Jason Mraz &amp; Colbie Caillat",
+    "title": "Lucky [DUET]",
+    "dirName": "Jason Mraz &amp; Colbie Caillat - Lucky [DUET]",
+    "songDir": "/Users/jeremy/Documents/Lips/LipsClone.Game/Assets/songs/Jason Mraz &amp; Colbie Caillat - Lucky [DUET]",
+    "downloadedAt": "2026-03-21T05:07:08.621Z"
+  },
+  {
+    "apiId": 3825,
+    "artist": "The Phantom of the Opera",
+    "title": "The Phantom Of The Opera (Live At The Royal Albert Hall)",
+    "dirName": "The Phantom of the Opera - The Phantom Of The Opera (Live At The Royal Albert Hall)",
+    "songDir": "/Users/jeremy/Documents/Lips/LipsClone.Game/Assets/songs/The Phantom of the Opera - The Phantom Of The Opera (Live At The Royal Albert Hall)",
+    "downloadedAt": "2026-03-21T05:05:20.920Z"
+  },
+  {
     "apiId": 28458,
     "artist": "Bangles",
     "title": "Walk Like An Egyptian [DUET]",

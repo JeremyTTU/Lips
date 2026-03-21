@@ -208,6 +208,14 @@ public sealed class SdlShellApp : IDisposable
             return;
         }
 
+        if (_navigationService.CurrentScreen == AppScreen.Gameplay &&
+            _gameplayRunner.IsAwaitingResultsAcknowledgement &&
+            (key == SDL.SDL_Keycode.SDLK_RETURN || key == SDL.SDL_Keycode.SDLK_KP_ENTER))
+        {
+            _gameplayRunner.TryAcknowledgeResults();
+            return;
+        }
+
         switch (key)
         {
             case SDL.SDL_Keycode.SDLK_ESCAPE:
@@ -565,8 +573,11 @@ public sealed class SdlShellApp : IDisposable
                 _navigationService.Navigate(AppScreen.MainMenu);
                 break;
             case AppScreen.Gameplay:
-                _gameplayRunner.Stop();
-                _navigationService.Navigate(AppScreen.MainMenu);
+                if (!_gameplayRunner.IsAwaitingResultsAcknowledgement)
+                {
+                    _gameplayRunner.Stop();
+                    _navigationService.Navigate(AppScreen.MainMenu);
+                }
                 break;
         }
     }

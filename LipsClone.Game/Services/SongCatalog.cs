@@ -29,7 +29,8 @@ public static class SongCatalog
                     new PitchWindow(TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(2), 64, "with"),
                     new PitchWindow(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2), 62, "city"),
                     new PitchWindow(TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(3), 60, "lights")
-                ]),
+                ],
+                bpm: 120d),
             new Song(
                 "Fire in My Voice",
                 "Neon Hearts",
@@ -41,7 +42,8 @@ public static class SongCatalog
                     new PitchWindow(TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(2), 64, "me"),
                     new PitchWindow(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2), 62, "higher"),
                     new PitchWindow(TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(3), 60, "now")
-                ])
+                ],
+                bpm: 120d)
         ];
     }
 }

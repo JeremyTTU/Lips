@@ -7,6 +7,7 @@ public sealed class Song
         string artist,
         IReadOnlyList<PitchWindow> pitchWindows,
         SongMediaAssets? mediaAssets = null,
+        double bpm = 120d,
         TimeSpan? gap = null,
         TimeSpan? videoGap = null)
     {
@@ -14,6 +15,7 @@ public sealed class Song
         Artist = artist;
         PitchWindows = pitchWindows;
         MediaAssets = mediaAssets ?? SongMediaAssets.Empty;
+        Bpm = bpm > 0 ? bpm : 120d;
         Gap = gap ?? TimeSpan.Zero;
         VideoGap = videoGap ?? TimeSpan.Zero;
     }
@@ -25,6 +27,8 @@ public sealed class Song
     public IReadOnlyList<PitchWindow> PitchWindows { get; }
 
     public SongMediaAssets MediaAssets { get; }
+
+    public double Bpm { get; }
 
     public TimeSpan Gap { get; }
 
