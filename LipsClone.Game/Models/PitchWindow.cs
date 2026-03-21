@@ -2,11 +2,11 @@ namespace LipsClone.Game.Models;
 
 public sealed class PitchWindow
 {
-    public PitchWindow(TimeSpan startTime, TimeSpan duration, int targetMidiNote, string lyric)
+    public PitchWindow(TimeSpan startTime, TimeSpan duration, int targetPitch, string lyric)
     {
         StartTime = startTime;
         Duration = duration;
-        TargetMidiNote = targetMidiNote;
+        TargetPitch = targetPitch;
         Lyric = lyric;
     }
 
@@ -14,7 +14,7 @@ public sealed class PitchWindow
 
     public TimeSpan Duration { get; }
 
-    public int TargetMidiNote { get; }
+    public int TargetPitch { get; }
 
     public string Lyric { get; }
 }

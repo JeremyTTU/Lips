@@ -69,8 +69,8 @@ public sealed class JukeboxViewModel : ViewModelBase
 
     public string SelectedSongDetails =>
         SelectedSong is null
-            ? "Choose a track to inspect its MIDI note map and lyrics data."
-            : $"{SelectedSong.NoteCount} notes | MIDI: {SelectedSong.MidiName} | Lyrics: {SelectedSong.LyricsName}";
+            ? "Choose a track to inspect its UltraStar note map and media files."
+            : $"{SelectedSong.NoteCount} notes | UltraStar: {SelectedSong.UltraStarName} | Audio: {SelectedSong.AudioName}";
 
     public RelayCommand WatchCommand { get; }
 

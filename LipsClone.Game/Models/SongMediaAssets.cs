@@ -4,16 +4,16 @@ public sealed class SongMediaAssets
 {
     public static SongMediaAssets Empty { get; } = new(null, null, null);
 
-    public SongMediaAssets(string? backgroundVideoPath, string? midiFilePath, string? lyricsFilePath)
+    public SongMediaAssets(string? backgroundVideoPath, string? audioFilePath, string? ultraStarFilePath)
     {
         BackgroundVideoPath = backgroundVideoPath;
-        MidiFilePath = midiFilePath;
-        LyricsFilePath = lyricsFilePath;
+        AudioFilePath = audioFilePath;
+        UltraStarFilePath = ultraStarFilePath;
     }
 
     public string? BackgroundVideoPath { get; }
 
-    public string? MidiFilePath { get; }
+    public string? AudioFilePath { get; }
 
-    public string? LyricsFilePath { get; }
+    public string? UltraStarFilePath { get; }
 }

@@ -35,7 +35,7 @@
         <TextBlock Text="Start Singing opens the current browseable song experience. The performance scene can plug into this menu next without changing the navigation shell."
                    TextWrapping="Wrap"
                    FontSize="20" />
-        <TextBlock Text="Jukebox is wired to the external song assets, so every track you add through `song.json`, `.mid`, and `.lyrics` can show up here automatically."
+        <TextBlock Text="Jukebox is wired to UltraStar Deluxe song files, so every track you add through a valid `.txt` song definition can show up here automatically."
                    TextWrapping="Wrap"
                    FontSize="18"
                    Opacity="0.85" />

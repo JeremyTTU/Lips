@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
 using Avalonia.Markup.Xaml;
 using LipsClone.Game.Services;
 using LipsClone.Game.UI;
@@ -18,29 +19,55 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets", "Songs");
-            var songLibrary = new SongLibrary(SongCatalog.CreateStarterSongs(assetRoot));
-
-            var navigationService = new NavigationService();
-            var settingsService = new SettingsService();
-            var notificationService = new NotificationService();
-            var jukeboxService = new JukeboxService(songLibrary, notificationService);
-
-            var viewModel = new MainWindowViewModel(navigationService, settingsService, jukeboxService, notificationService);
-            var mainWindow = new MainWindow
+            var loadingViewModel = new LoadingWindowViewModel();
+            var loadingWindow = new LoadingWindow
             {
-                DataContext = viewModel
+                DataContext = loadingViewModel
             };
 
-            viewModel.CloseRequested += static (_, _) =>
+            desktop.MainWindow = loadingWindow;
+
+            loadingWindow.Opened += async (_, _) =>
             {
-                if (Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
+                var assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets", "Songs");
+                var progress = new Progress<SongPreloadProgress>(loadingViewModel.ApplyProgress);
+
+                try
                 {
-                    lifetime.Shutdown();
+                    var preloader = new SongPreloader(new SongAssetLoader(new UltraStarSongParser()));
+                    var songLibrary = await preloader.LoadIntoMemoryAsync(assetRoot, progress);
+
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        var navigationService = new NavigationService();
+                        var settingsService = new SettingsService();
+                        var notificationService = new NotificationService();
+                        var jukeboxService = new JukeboxService(songLibrary, notificationService);
+
+                        var viewModel = new MainWindowViewModel(navigationService, settingsService, jukeboxService, notificationService);
+                        var mainWindow = new MainWindow
+                        {
+                            DataContext = viewModel
+                        };
+
+                        viewModel.CloseRequested += static (_, _) =>
+                        {
+                            if (Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
+                            {
+                                lifetime.Shutdown();
+                            }
+                        };
+
+                        desktop.MainWindow = mainWindow;
+                        mainWindow.Show();
+                        loadingWindow.Close();
+                    });
+                }
+                catch (Exception exception)
+                {
+                    loadingViewModel.ApplyProgress(new SongPreloadProgress(0, 0, "Load failed", exception.Message));
                 }
             };
-
-            desktop.MainWindow = mainWindow;
         }
 
         base.OnFrameworkInitializationCompleted();

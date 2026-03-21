@@ -35,8 +35,8 @@ public sealed class NoteLanePreview : Control
         }
 
         var windows = Song.PitchWindows;
-        var minPitch = windows.Min(static note => note.TargetMidiNote) - 1;
-        var maxPitch = windows.Max(static note => note.TargetMidiNote) + 1;
+        var minPitch = windows.Min(static note => note.TargetPitch) - 1;
+        var maxPitch = windows.Max(static note => note.TargetPitch) + 1;
         var pitchRange = Math.Max(1, maxPitch - minPitch);
         var duration = Math.Max(1d, Song.Duration.TotalSeconds);
 
@@ -44,7 +44,7 @@ public sealed class NoteLanePreview : Control
         {
             var x = (note.StartTime.TotalSeconds / duration) * bounds.Width;
             var width = Math.Max(18, (note.Duration.TotalSeconds / duration) * bounds.Width);
-            var relativePitch = (note.TargetMidiNote - minPitch) / (double)pitchRange;
+            var relativePitch = (note.TargetPitch - minPitch) / (double)pitchRange;
             var y = bounds.Height - (relativePitch * (bounds.Height - 28)) - 24;
             var rect = new Rect(x, y, width, 18);
 

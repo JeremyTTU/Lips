@@ -24,14 +24,14 @@ public sealed class ConsoleGameView
             Console.WriteLine($"Background MP4: {eventArgs.Song.MediaAssets.BackgroundVideoPath}");
         }
 
-        if (!string.IsNullOrWhiteSpace(eventArgs.Song.MediaAssets.MidiFilePath))
+        if (!string.IsNullOrWhiteSpace(eventArgs.Song.MediaAssets.AudioFilePath))
         {
-            Console.WriteLine($"MIDI map:       {eventArgs.Song.MediaAssets.MidiFilePath}");
+            Console.WriteLine($"Audio track:    {eventArgs.Song.MediaAssets.AudioFilePath}");
         }
 
-        if (!string.IsNullOrWhiteSpace(eventArgs.Song.MediaAssets.LyricsFilePath))
+        if (!string.IsNullOrWhiteSpace(eventArgs.Song.MediaAssets.UltraStarFilePath))
         {
-            Console.WriteLine($"Lyrics script:  {eventArgs.Song.MediaAssets.LyricsFilePath}");
+            Console.WriteLine($"UltraStar file: {eventArgs.Song.MediaAssets.UltraStarFilePath}");
         }
     }
 
@@ -45,7 +45,7 @@ public sealed class ConsoleGameView
     private static void OnPhraseStarted(object? sender, PhraseStartedEventArgs eventArgs)
     {
         Console.WriteLine(
-            $"[{eventArgs.Phrase.StartTime:mm\\:ss}] Lyric: {eventArgs.Phrase.Lyric,-10} Target Note: {eventArgs.Phrase.TargetMidiNote}");
+            $"[{eventArgs.Phrase.StartTime:mm\\:ss}] Lyric: {eventArgs.Phrase.Lyric,-10} Target Note: {eventArgs.Phrase.TargetPitch}");
     }
 
     private static void OnNoteJudged(object? sender, NoteJudgedEventArgs eventArgs)
@@ -54,7 +54,7 @@ public sealed class ConsoleGameView
         var pitchText = judgement.PitchDelta == int.MaxValue ? "No voice" : $"{judgement.PitchDelta} semitone(s) off";
 
         Console.WriteLine(
-            $"  -> {judgement.Rating,-7} | Detected: {judgement.Sample.DetectedMidiNote,-3} | {pitchText,-18} | +{judgement.AwardedPoints}");
+            $"  -> {judgement.Rating,-7} | Detected: {judgement.Sample.DetectedPitch,-3} | {pitchText,-18} | +{judgement.AwardedPoints}");
     }
 
     private static void OnScoreChanged(object? sender, ScoreChangedEventArgs eventArgs)

@@ -21,7 +21,7 @@ public sealed class SongCardViewModel : ViewModelBase
 
     public string BackgroundVideoName => Path.GetFileName(Song.MediaAssets.BackgroundVideoPath ?? "No MP4 assigned");
 
-    public string MidiName => Path.GetFileName(Song.MediaAssets.MidiFilePath ?? "No MIDI loaded");
+    public string AudioName => Path.GetFileName(Song.MediaAssets.AudioFilePath ?? "No audio assigned");
 
-    public string LyricsName => Path.GetFileName(Song.MediaAssets.LyricsFilePath ?? "No lyrics loaded");
+    public string UltraStarName => Path.GetFileName(Song.MediaAssets.UltraStarFilePath ?? "No UltraStar file loaded");
 }

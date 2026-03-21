@@ -10,9 +10,9 @@ public sealed class SimulatedSingerInputSource : ISingerInputSource
     {
         var confidence = 0.65 + (_random.NextDouble() * 0.35);
         var wobble = _random.Next(-2, 3);
-        var detectedMidiNote = pitchWindow.TargetMidiNote + wobble;
+        var detectedPitch = pitchWindow.TargetPitch + wobble;
         var isVocalizing = _random.NextDouble() > 0.08;
 
-        return new SingingSample(pitchWindow.StartTime, detectedMidiNote, confidence, isVocalizing);
+        return new SingingSample(pitchWindow.StartTime, detectedPitch, confidence, isVocalizing);
     }
 }

@@ -2,36 +2,29 @@
 
 Each song lives in its own folder with:
 
-- `song.json` to declare the asset bundle
-- one `.mid` file for note timing and pitch lanes
-- one `.lyrics` file for lyric timing and note mapping
+- one UltraStar Deluxe `.txt` song file
+- one optional audio file referenced by `#MP3`
 - one optional `.mp4` file for the background video
 
-`song.json` example:
-
-```json
-{
-  "title": "City Lights",
-  "artist": "The Echo Line",
-  "backgroundVideoPath": "city-lights.mp4",
-  "midiFilePath": "city-lights.mid",
-  "lyricsFilePath": "city-lights.lyrics"
-}
-```
-
-`.lyrics` example:
+UltraStar example:
 
 ```text
-# title=City Lights
-# artist=The Echo Line
-00:00.000|0|We
-00:00.500|1|own
-00:01.000|2|the
+#TITLE:City Lights
+#ARTIST:The Echo Line
+#MP3:city-lights.mp3
+#VIDEO:city-lights.mp4
+#BPM:120
+#GAP:0
+: 0 4 60 We
+: 4 4 62 own
+: 8 4 64 the
+E
 ```
 
 Format notes:
 
-- Lines starting with `#` are metadata.
-- Lyric rows use `mm:ss.fff|noteIndex|text`.
-- `noteIndex` maps the lyric to the matching MIDI note.
-- `backgroundVideoPath` should point to an `.mp4` file when you have one ready.
+- The loader reads only UltraStar Deluxe `.txt` files.
+- `#TITLE`, `#ARTIST`, `#BPM`, and `#GAP` are supported metadata headers.
+- `#MP3` and `#VIDEO` are resolved relative to the song folder.
+- `:` `*` `F` and `R` note rows are treated as singable notes.
+- Beat timing is converted using the UltraStar timing model from `#BPM` and `#GAP`.

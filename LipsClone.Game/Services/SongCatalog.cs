@@ -8,7 +8,7 @@ public static class SongCatalog
     {
         if (!string.IsNullOrWhiteSpace(assetRoot))
         {
-            var assetLoader = new SongAssetLoader(new MidiFileParser(), new LyricsFileParser());
+            var assetLoader = new SongAssetLoader(new UltraStarSongParser());
             var assetSongs = assetLoader.LoadFromDirectory(assetRoot);
             if (assetSongs.Count > 0)
             {

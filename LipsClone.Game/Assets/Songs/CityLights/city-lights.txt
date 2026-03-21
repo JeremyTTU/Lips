@@ -1,0 +1,14 @@
+#TITLE:City Lights
+#ARTIST:The Echo Line
+#MP3:city-lights.mp3
+#VIDEO:city-lights.mp4
+#BPM:120
+#GAP:0
+: 0 4 60 We
+: 4 4 62 own
+: 8 4 64 the
+: 12 4 65 night
+: 16 4 64 with
+: 20 4 62 city
+: 24 6 60 lights
+E

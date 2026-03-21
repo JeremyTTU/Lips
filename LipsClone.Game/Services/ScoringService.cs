@@ -11,7 +11,7 @@ public sealed class ScoringService
             return new NoteJudgement(pitchWindow, sample, NoteRating.Miss, 0, int.MaxValue);
         }
 
-        var pitchDelta = Math.Abs(pitchWindow.TargetMidiNote - sample.DetectedMidiNote);
+        var pitchDelta = Math.Abs(pitchWindow.TargetPitch - sample.DetectedPitch);
         var rating = GetRating(pitchDelta);
         var points = GetPoints(rating, currentStreak);
 

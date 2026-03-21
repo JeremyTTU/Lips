@@ -8,7 +8,7 @@
               Background="#11252F">
         <StackPanel Spacing="18">
           <TextBlock Text="Jukebox" Classes="section" />
-          <TextBlock Text="Browse songs, inspect their note maps, and jump into background-video preview mode once MP4 files are present."
+          <TextBlock Text="Browse songs, inspect their UltraStar note maps, and jump into background-video preview mode once MP4 files are present."
                      TextWrapping="Wrap"
                      Opacity="0.85" />
 
@@ -44,7 +44,7 @@
                 Background="#0F2028"
                 Height="320">
           <StackPanel Spacing="12">
-            <TextBlock Text="MIDI Note Preview" FontWeight="Bold" FontSize="20" />
+            <TextBlock Text="UltraStar Note Preview" FontWeight="Bold" FontSize="20" />
             <controls:NoteLanePreview Song="{Binding SelectedSongModel}" Height="250" />
           </StackPanel>
         </Border>
