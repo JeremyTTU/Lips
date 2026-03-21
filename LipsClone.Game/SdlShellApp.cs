@@ -14,6 +14,8 @@ public sealed class SdlShellApp : IDisposable
     private const bool AutoLaunchFirstSongForVideoDebug = true;
     private const double TargetFramesPerSecond = 120d;
     private const int CompositionBufferCount = 3;
+    private const int MainMenuItemCount = 5;
+    private const int SettingsRowCount = 14;
 
     private readonly NavigationService _navigationService;
     private readonly SettingsService _settingsService;
@@ -59,7 +61,9 @@ public sealed class SdlShellApp : IDisposable
     private int _playerCountSelection = 1;
     private int _playerSetupFieldIndex;
     private int _songBrowseIndex;
+    private int _songBrowseScrollOffset;
     private int _jukeboxIndex;
+    private int _jukeboxScrollOffset;
     private int _settingsIndex;
     private int _compositionWriteIndex;
     private int _compositionDisplayIndex = -1;
@@ -67,8 +71,31 @@ public sealed class SdlShellApp : IDisposable
     private string _playerTwoName = "Player Two";
     private JukeboxPlaybackState _jukeboxPlaybackState = JukeboxPlaybackState.Empty;
     private readonly Dictionary<string, IntPtr> _coverTextures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<TextCacheKey, CachedTextTexture> _textTextureCache = new();
     private MicrophoneLevelMonitor? _playerOneMicMonitor;
     private MicrophoneLevelMonitor? _playerTwoMicMonitor;
+    private SongSortMode _songBrowseSortMode = SongSortMode.Title;
+    private SongSortMode _jukeboxSortMode = SongSortMode.Title;
+    private SongTypeFilter _songBrowseTypeFilter = SongTypeFilter.All;
+    private SongTypeFilter _jukeboxTypeFilter = SongTypeFilter.All;
+
+    private enum SongSortMode
+    {
+        Title,
+        Artist,
+        Type
+    }
+
+    private enum SongTypeFilter
+    {
+        All,
+        Solo,
+        Duet
+    }
+
+    private readonly record struct TextCacheKey(IntPtr Renderer, IntPtr Font, string Text, byte R, byte G, byte B, byte A);
+
+    private readonly record struct CachedTextTexture(IntPtr Texture, int Width, int Height);
 
     public SdlShellApp()
     {
@@ -97,8 +124,10 @@ public sealed class SdlShellApp : IDisposable
         _jukeboxService.PlaybackChanged += (_, state) => _jukeboxPlaybackState = state;
         _songMemoryStore.SongsChanged += (_, _) =>
         {
-            ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch).Count);
-            ClampSongSelection(ref _jukeboxIndex, GetFilteredSongs(_jukeboxSearch).Count);
+            ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count);
+            ClampSongSelection(ref _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count);
+            ClampSongScrollOffset(ref _songBrowseScrollOffset, _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count, false);
+            ClampSongScrollOffset(ref _jukeboxScrollOffset, _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count, true);
         };
         _gameplayRunner.StatusChanged += (_, message) => _statusMessage = message;
         _gameplayRunner.Completed += (_, _) => _gameplayFinishedPending = true;
@@ -133,6 +162,7 @@ public sealed class SdlShellApp : IDisposable
         _demucsCancellation?.Dispose();
         _playerOneMicMonitor?.Dispose();
         _playerTwoMicMonitor?.Dispose();
+        ClearTextTextureCache();
         DestroyCoverTextures();
 
         if (_smallFont != IntPtr.Zero)
@@ -221,15 +251,35 @@ public sealed class SdlShellApp : IDisposable
             case SDL.SDL_EventType.SDL_TEXTINPUT:
                 HandleTextInput(sdlEvent.text);
                 return;
-            case SDL.SDL_EventType.SDL_KEYDOWN when sdlEvent.key.repeat == 0:
-                HandleKeyDown(sdlEvent.key.keysym.sym);
+            case SDL.SDL_EventType.SDL_KEYDOWN:
+                HandleKeyDown(sdlEvent.key.keysym.sym, sdlEvent.key.repeat != 0);
+                return;
+            case SDL.SDL_EventType.SDL_MOUSEBUTTONDOWN when sdlEvent.button.button == SDL.SDL_BUTTON_LEFT:
+                MapMouseToRenderCoordinates(sdlEvent.button.x, sdlEvent.button.y, out var mouseDownX, out var mouseDownY);
+                HandleMouseDown(mouseDownX, mouseDownY);
+                return;
+            case SDL.SDL_EventType.SDL_MOUSEMOTION:
+                MapMouseToRenderCoordinates(sdlEvent.motion.x, sdlEvent.motion.y, out var mouseMoveX, out var mouseMoveY);
+                HandleMouseMove(mouseMoveX, mouseMoveY);
+                return;
+            case SDL.SDL_EventType.SDL_MOUSEWHEEL:
+                HandleMouseWheel(sdlEvent.wheel.y);
                 return;
         }
     }
 
-    private void HandleKeyDown(SDL.SDL_Keycode key)
+    private void HandleKeyDown(SDL.SDL_Keycode key, bool isRepeat)
     {
         if (_isLoading)
+        {
+            return;
+        }
+
+        if (isRepeat &&
+            key is not SDL.SDL_Keycode.SDLK_UP and
+            not SDL.SDL_Keycode.SDLK_DOWN and
+            not SDL.SDL_Keycode.SDLK_LEFT and
+            not SDL.SDL_Keycode.SDLK_RIGHT)
         {
             return;
         }
@@ -497,7 +547,7 @@ public sealed class SdlShellApp : IDisposable
 
     private void RenderSongBrowse(int width, int height)
     {
-        var songs = GetFilteredSongs(_songBrowseSearch);
+        var songs = GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter);
         DrawHeader("Browse Songs", $"{songs.Count} songs ready in memory for singing.");
         var leftMargin = 12;
         var rightMargin = 12;
@@ -505,16 +555,17 @@ public sealed class SdlShellApp : IDisposable
         var listWidth = Math.Max(420, (width - leftMargin - rightMargin - gap) * 58 / 100);
         var detailWidth = width - leftMargin - rightMargin - gap - listWidth;
         DrawSearchBox(_songBrowseSearch, leftMargin, 122, width - leftMargin - rightMargin, "Filter by title or artist");
-        DrawSongList(songs, _songBrowseIndex, 176, listWidth, leftMargin, height - 258);
+        DrawSongLibraryControls(leftMargin, 176, width - leftMargin - rightMargin, _songBrowseSortMode, _songBrowseTypeFilter);
+        DrawSongList(songs, _songBrowseIndex, _songBrowseScrollOffset, 230, listWidth, leftMargin, height - 312);
 
         var selectedSong = GetSelectedSong(songs, _songBrowseIndex);
-        RenderSongDetailPanel(selectedSong, leftMargin + listWidth + gap, 176, detailWidth, height - 258, true);
-        DrawCenteredText(_smallFont, "Type to search. Up/Down to choose. Preview follows selection. Enter launches gameplay.", width / 2, height - 130, SoftBlue());
+        RenderSongDetailPanel(selectedSong, leftMargin + listWidth + gap, 230, detailWidth, height - 312, true);
+        DrawCenteredText(_smallFont, "Type to search. Click or use Up/Down to choose. Preview follows selection. Enter launches gameplay.", width / 2, height - 130, SoftBlue());
     }
 
     private void RenderJukebox(int width, int height)
     {
-        var songs = GetFilteredSongs(_jukeboxSearch);
+        var songs = GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter);
         DrawHeader("Jukebox", $"{songs.Count} songs in the queue. Play previews from memory.");
         var leftMargin = 12;
         var rightMargin = 12;
@@ -522,19 +573,20 @@ public sealed class SdlShellApp : IDisposable
         var listWidth = Math.Max(420, (width - leftMargin - rightMargin - gap) * 56 / 100);
         var sideWidth = width - leftMargin - rightMargin - gap - listWidth;
         DrawSearchBox(_jukeboxSearch, leftMargin, 122, width - leftMargin - rightMargin, "Filter the jukebox library");
-        DrawSongList(songs, _jukeboxIndex, 176, listWidth, leftMargin, height - 258);
+        DrawSongLibraryControls(leftMargin, 176, width - leftMargin - rightMargin, _jukeboxSortMode, _jukeboxTypeFilter);
+        DrawSongList(songs, _jukeboxIndex, _jukeboxScrollOffset, 230, listWidth, leftMargin, height - 312);
 
         var selectedSong = GetSelectedSong(songs, _jukeboxIndex);
-        RenderSongDetailPanel(selectedSong, leftMargin + listWidth + gap, 176, sideWidth, 230, false);
+        RenderSongDetailPanel(selectedSong, leftMargin + listWidth + gap, 230, sideWidth, 230, false);
 
-        var playbackPanel = new SDL.SDL_Rect { x = leftMargin + listWidth + gap, y = 424, w = sideWidth, h = 170 };
+        var playbackPanel = new SDL.SDL_Rect { x = leftMargin + listWidth + gap, y = 478, w = sideWidth, h = 170 };
         FillRect(playbackPanel, new SDL.SDL_Color { r = 12, g = 24, b = 31, a = 220 });
         DrawRect(playbackPanel, AccentGold());
         DrawText(_bodyFont, _jukeboxPlaybackState.IsPlaying ? "Now Playing" : "Ready", playbackPanel.x + 22, playbackPanel.y + 18, White());
         DrawText(_smallFont, $"Current: {FallbackText(_jukeboxPlaybackState.CurrentLyric, "...")}", playbackPanel.x + 22, playbackPanel.y + 58, AccentRed());
         DrawText(_smallFont, $"Next: {FallbackText(_jukeboxPlaybackState.NextLyric, "No upcoming lyric")}", playbackPanel.x + 22, playbackPanel.y + 88, SoftBlue());
         DrawProgressBar(playbackPanel.x + 22, playbackPanel.y + 126, playbackPanel.w - 44, 18, _jukeboxPlaybackState.Progress);
-        DrawCenteredText(_smallFont, "Type to search. Preview follows selection. Enter or Space toggles the full jukebox preview.", width / 2, height - 130, SoftBlue());
+        DrawCenteredText(_smallFont, "Type to search. Click or use Up/Down to choose. Enter, click, or Space toggles the full jukebox preview.", width / 2, height - 130, SoftBlue());
     }
 
     private void RenderSettings(int width, int height)
@@ -675,12 +727,15 @@ public sealed class SdlShellApp : IDisposable
                 break;
             case AppScreen.SongBrowse:
                 _songBrowseSearch = RemoveLastCharacter(_songBrowseSearch);
-                ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch).Count);
+                ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count);
+                EnsureSongSelectionVisible(ref _songBrowseScrollOffset, _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count, isJukebox: false);
                 SyncSongBrowseSelection();
                 break;
             case AppScreen.Jukebox:
                 _jukeboxSearch = RemoveLastCharacter(_jukeboxSearch);
-                ClampSongSelection(ref _jukeboxIndex, GetFilteredSongs(_jukeboxSearch).Count);
+                ClampSongSelection(ref _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count);
+                EnsureSongSelectionVisible(ref _jukeboxScrollOffset, _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count, isJukebox: true);
+                SyncJukeboxSelection();
                 break;
         }
     }
@@ -700,21 +755,29 @@ public sealed class SdlShellApp : IDisposable
         switch (_navigationService.CurrentScreen)
         {
             case AppScreen.MainMenu:
-                _mainMenuIndex = WrapIndex(_mainMenuIndex + delta, 5);
+                _mainMenuIndex = WrapIndex(_mainMenuIndex + delta, MainMenuItemCount);
                 break;
             case AppScreen.PlayerCount:
                 _playerCountSelection = _playerCountSelection == 1 ? 2 : 1;
                 break;
             case AppScreen.SongBrowse:
-                _songBrowseIndex = ClampIndex(_songBrowseIndex + delta, GetFilteredSongs(_songBrowseSearch).Count);
+                {
+                    var songs = GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter);
+                    _songBrowseIndex = ClampIndex(_songBrowseIndex + delta, songs.Count);
+                    EnsureSongSelectionVisible(ref _songBrowseScrollOffset, _songBrowseIndex, songs.Count, isJukebox: false);
+                }
                 SyncSongBrowseSelection();
                 break;
             case AppScreen.Jukebox:
-                _jukeboxIndex = ClampIndex(_jukeboxIndex + delta, GetFilteredSongs(_jukeboxSearch).Count);
+                {
+                    var songs = GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter);
+                    _jukeboxIndex = ClampIndex(_jukeboxIndex + delta, songs.Count);
+                    EnsureSongSelectionVisible(ref _jukeboxScrollOffset, _jukeboxIndex, songs.Count, isJukebox: true);
+                }
                 SyncJukeboxSelection();
                 break;
             case AppScreen.Settings:
-                _settingsIndex = WrapIndex(_settingsIndex + delta, 14);
+                _settingsIndex = WrapIndex(_settingsIndex + delta, SettingsRowCount);
                 break;
             case AppScreen.PlayerSetup:
                 if (_playerProfileService.PlayerCount == 2)
@@ -796,12 +859,150 @@ public sealed class SdlShellApp : IDisposable
                 break;
             case AppScreen.SongBrowse:
                 _songBrowseSearch += value;
-                ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch).Count);
+                ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count);
+                EnsureSongSelectionVisible(ref _songBrowseScrollOffset, _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count, isJukebox: false);
                 SyncSongBrowseSelection();
                 break;
             case AppScreen.Jukebox:
                 _jukeboxSearch += value;
-                ClampSongSelection(ref _jukeboxIndex, GetFilteredSongs(_jukeboxSearch).Count);
+                ClampSongSelection(ref _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count);
+                EnsureSongSelectionVisible(ref _jukeboxScrollOffset, _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count, isJukebox: true);
+                SyncJukeboxSelection();
+                break;
+        }
+    }
+
+    private void HandleMouseMove(int x, int y)
+    {
+        if (_isLoading)
+        {
+            return;
+        }
+
+        switch (_navigationService.CurrentScreen)
+        {
+            case AppScreen.MainMenu:
+                if (TryGetMainMenuIndexAt(x, y, out var mainMenuIndex))
+                {
+                    _mainMenuIndex = mainMenuIndex;
+                }
+                break;
+            case AppScreen.PlayerCount:
+                if (TryGetPlayerCountOptionAt(x, y, out var playerCount))
+                {
+                    _playerCountSelection = playerCount;
+                }
+                break;
+            case AppScreen.PlayerSetup:
+                if (TryGetPlayerSetupFieldAt(x, y, out var fieldIndex))
+                {
+                    _playerSetupFieldIndex = fieldIndex;
+                }
+                break;
+            case AppScreen.SongBrowse:
+                if (TryGetSongRowIndexAt(x, y, isJukebox: false, out var songBrowseIndex))
+                {
+                    _songBrowseIndex = songBrowseIndex;
+                    EnsureSongSelectionVisible(ref _songBrowseScrollOffset, _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count, isJukebox: false);
+                    SyncSongBrowseSelection();
+                }
+                break;
+            case AppScreen.Jukebox:
+                if (TryGetSongRowIndexAt(x, y, isJukebox: true, out var jukeboxIndex))
+                {
+                    _jukeboxIndex = jukeboxIndex;
+                    EnsureSongSelectionVisible(ref _jukeboxScrollOffset, _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count, isJukebox: true);
+                    SyncJukeboxSelection();
+                }
+                break;
+            case AppScreen.Settings:
+                if (TryGetSettingsRowIndexAt(x, y, out var settingsRowIndex))
+                {
+                    _settingsIndex = settingsRowIndex;
+                }
+                break;
+        }
+    }
+
+    private void HandleMouseDown(int x, int y)
+    {
+        if (_isLoading)
+        {
+            return;
+        }
+
+        if (_navigationService.CurrentScreen == AppScreen.Gameplay)
+        {
+            if (_gameplayRunner.IsAwaitingResultsAcknowledgement)
+            {
+                _gameplayRunner.TryAcknowledgeResults();
+            }
+
+            return;
+        }
+
+        switch (_navigationService.CurrentScreen)
+        {
+            case AppScreen.Start:
+                _navigationService.Navigate(AppScreen.MainMenu);
+                break;
+            case AppScreen.MainMenu:
+                if (TryGetMainMenuIndexAt(x, y, out var mainMenuIndex))
+                {
+                    _mainMenuIndex = mainMenuIndex;
+                    ActivateMainMenu();
+                }
+                break;
+            case AppScreen.PlayerCount:
+                if (TryGetPlayerCountOptionAt(x, y, out var playerCount))
+                {
+                    _playerCountSelection = playerCount;
+                    _playerProfileService.SetPlayerCount(_playerCountSelection);
+                    _navigationService.Navigate(AppScreen.PlayerSetup);
+                }
+                break;
+            case AppScreen.PlayerSetup:
+                if (TryGetPlayerSetupFieldAt(x, y, out var fieldIndex))
+                {
+                    _playerSetupFieldIndex = fieldIndex;
+                }
+                break;
+            case AppScreen.SongBrowse:
+                HandleSongLibraryMouseDown(x, y, isJukebox: false);
+                break;
+            case AppScreen.Jukebox:
+                HandleSongLibraryMouseDown(x, y, isJukebox: true);
+                break;
+            case AppScreen.Settings:
+                HandleSettingsMouseDown(x, y);
+                break;
+            case AppScreen.About:
+                _navigationService.Navigate(AppScreen.MainMenu);
+                break;
+            case AppScreen.DemucsBatch:
+                if (_demucsProgress.IsCompleted)
+                {
+                    _navigationService.Navigate(AppScreen.Settings);
+                }
+                break;
+        }
+    }
+
+    private void HandleMouseWheel(int deltaY)
+    {
+        if (_isLoading || deltaY == 0)
+        {
+            return;
+        }
+
+        switch (_navigationService.CurrentScreen)
+        {
+            case AppScreen.SongBrowse:
+                ScrollSongList(ref _songBrowseScrollOffset, ref _songBrowseIndex, _songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter, -deltaY, isJukebox: false);
+                SyncSongBrowseSelection();
+                break;
+            case AppScreen.Jukebox:
+                ScrollSongList(ref _jukeboxScrollOffset, ref _jukeboxIndex, _jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter, -deltaY, isJukebox: true);
                 SyncJukeboxSelection();
                 break;
         }
@@ -847,7 +1048,7 @@ public sealed class SdlShellApp : IDisposable
 
     private void LaunchSelectedSong()
     {
-        var songs = GetFilteredSongs(_songBrowseSearch);
+        var songs = GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter);
         var song = GetSelectedSong(songs, _songBrowseIndex);
         if (song is null)
         {
@@ -902,7 +1103,7 @@ public sealed class SdlShellApp : IDisposable
 
     private void ToggleJukeboxPlayback()
     {
-        var songs = GetFilteredSongs(_jukeboxSearch);
+        var songs = GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter);
         var song = GetSelectedSong(songs, _jukeboxIndex);
         if (song is null)
         {
@@ -1004,10 +1205,13 @@ public sealed class SdlShellApp : IDisposable
                 _playerSetupFieldIndex = 0;
                 break;
             case AppScreen.SongBrowse:
-                ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch).Count);
+                ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count);
+                EnsureSongSelectionVisible(ref _songBrowseScrollOffset, _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count, isJukebox: false);
                 SyncSongBrowseSelection();
                 break;
             case AppScreen.Jukebox:
+                ClampSongSelection(ref _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count);
+                EnsureSongSelectionVisible(ref _jukeboxScrollOffset, _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count, isJukebox: true);
                 SyncJukeboxSelection();
                 break;
             case AppScreen.Settings:
@@ -1259,6 +1463,7 @@ public sealed class SdlShellApp : IDisposable
 
         DestroyCompositionTextures();
         DestroyCoverTextures();
+        ClearTextTextureCache();
 
         if (_renderer != IntPtr.Zero)
         {
@@ -1369,9 +1574,16 @@ public sealed class SdlShellApp : IDisposable
         _compositionDisplayIndex = -1;
     }
 
-    private List<Song> GetFilteredSongs(string search)
+    private List<Song> GetFilteredSongs(string search, SongSortMode sortMode, SongTypeFilter typeFilter)
     {
         IEnumerable<Song> songs = _songMemoryStore.CurrentLibrary.Songs;
+        songs = typeFilter switch
+        {
+            SongTypeFilter.Solo => songs.Where(song => !song.IsDuet),
+            SongTypeFilter.Duet => songs.Where(song => song.IsDuet),
+            _ => songs
+        };
+
         if (!string.IsNullOrWhiteSpace(search))
         {
             songs = songs.Where(song =>
@@ -1379,21 +1591,388 @@ public sealed class SdlShellApp : IDisposable
                 song.Artist.Contains(search, StringComparison.OrdinalIgnoreCase));
         }
 
+        songs = sortMode switch
+        {
+            SongSortMode.Artist => songs
+                .OrderBy(song => song.Artist, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(song => song.Title, StringComparer.OrdinalIgnoreCase),
+            SongSortMode.Type => songs
+                .OrderBy(song => song.IsDuet ? 1 : 0)
+                .ThenBy(song => song.Title, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(song => song.Artist, StringComparer.OrdinalIgnoreCase),
+            _ => songs
+                .OrderBy(song => song.Title, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(song => song.Artist, StringComparer.OrdinalIgnoreCase)
+        };
+
         return songs.ToList();
     }
 
     private void SyncJukeboxSelection()
     {
-        var songs = GetFilteredSongs(_jukeboxSearch);
+        var songs = GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter);
         var song = GetSelectedSong(songs, _jukeboxIndex);
         _jukeboxService.SelectSong(song);
     }
 
     private void SyncSongBrowseSelection()
     {
-        var songs = GetFilteredSongs(_songBrowseSearch);
+        var songs = GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter);
         var song = GetSelectedSong(songs, _songBrowseIndex);
         _jukeboxService.SelectSong(song);
+    }
+
+    private void HandleSongLibraryMouseDown(int x, int y, bool isJukebox)
+    {
+        if (TryGetSongLibrarySortButtonAt(x, y, out var sortMode))
+        {
+            if (isJukebox)
+            {
+                _jukeboxSortMode = sortMode;
+                ClampSongSelection(ref _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count);
+                _jukeboxScrollOffset = 0;
+                EnsureSongSelectionVisible(ref _jukeboxScrollOffset, _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count, isJukebox: true);
+                SyncJukeboxSelection();
+            }
+            else
+            {
+                _songBrowseSortMode = sortMode;
+                ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count);
+                _songBrowseScrollOffset = 0;
+                EnsureSongSelectionVisible(ref _songBrowseScrollOffset, _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count, isJukebox: false);
+                SyncSongBrowseSelection();
+            }
+
+            return;
+        }
+
+        if (TryGetSongLibraryFilterButtonAt(x, y, out var typeFilter))
+        {
+            if (isJukebox)
+            {
+                _jukeboxTypeFilter = typeFilter;
+                ClampSongSelection(ref _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count);
+                _jukeboxScrollOffset = 0;
+                EnsureSongSelectionVisible(ref _jukeboxScrollOffset, _jukeboxIndex, GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter).Count, isJukebox: true);
+                SyncJukeboxSelection();
+            }
+            else
+            {
+                _songBrowseTypeFilter = typeFilter;
+                ClampSongSelection(ref _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count);
+                _songBrowseScrollOffset = 0;
+                EnsureSongSelectionVisible(ref _songBrowseScrollOffset, _songBrowseIndex, GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter).Count, isJukebox: false);
+                SyncSongBrowseSelection();
+            }
+
+            return;
+        }
+
+        if (TryGetSongRowIndexAt(x, y, isJukebox, out var rowIndex))
+        {
+            if (isJukebox)
+            {
+                _jukeboxIndex = rowIndex;
+                SyncJukeboxSelection();
+                ToggleJukeboxPlayback();
+            }
+            else
+            {
+                _songBrowseIndex = rowIndex;
+                SyncSongBrowseSelection();
+                LaunchSelectedSong();
+            }
+        }
+    }
+
+    private void HandleSettingsMouseDown(int x, int y)
+    {
+        if (!TryGetSettingsRowRectAt(x, y, out var rowIndex, out var rowRect))
+        {
+            return;
+        }
+
+        _settingsIndex = rowIndex;
+
+        switch (rowIndex)
+        {
+            case 0:
+            case 6:
+            case 8:
+                AdjustSetting(x < rowRect.x + rowRect.w / 2 ? -1 : 1);
+                break;
+            case 1:
+            case 2:
+            case 11:
+            case 12:
+            case 13:
+                ActivateSelection();
+                break;
+            case 3:
+            case 4:
+            case 5:
+                SetVolumeFromMouse(rowRect, x, isMicrophone: false);
+                break;
+            case 7:
+            case 9:
+                SetVolumeFromMouse(rowRect, x, isMicrophone: true);
+                break;
+            case 10:
+                _settingsService.UpdateChartOffsetMilliseconds((int)Math.Round(((x - rowRect.x) / (double)Math.Max(1, rowRect.w) * 400d) - 200d));
+                break;
+        }
+    }
+
+    private void SetVolumeFromMouse(SDL.SDL_Rect rowRect, int mouseX, bool isMicrophone)
+    {
+        var sliderX = rowRect.x + 330;
+        var sliderRightPadding = 110;
+        var sliderWidth = Math.Max(160, rowRect.w - (sliderX - rowRect.x) - sliderRightPadding);
+        var ratio = Math.Clamp((mouseX - sliderX) / (double)Math.Max(1, sliderWidth), 0d, 1d);
+        var value = isMicrophone ? ratio * 200d : ratio * 100d;
+
+        switch (_settingsIndex)
+        {
+            case 3:
+                _settingsService.UpdateMasterVolume(ClampVolume(value));
+                break;
+            case 4:
+                _settingsService.UpdateVoicesVolume(ClampVolume(value));
+                break;
+            case 5:
+                _settingsService.UpdatePlaybackVolume(ClampVolume(value));
+                break;
+            case 7:
+                _settingsService.UpdatePlayerOneMicrophoneVolume(ClampMicrophoneVolume(value));
+                _playerOneMicMonitor?.UpdateGain(_settingsService.PlayerOneMicrophoneVolume);
+                break;
+            case 9:
+                _settingsService.UpdatePlayerTwoMicrophoneVolume(ClampMicrophoneVolume(value));
+                _playerTwoMicMonitor?.UpdateGain(_settingsService.PlayerTwoMicrophoneVolume);
+                break;
+        }
+    }
+
+    private bool TryGetMainMenuIndexAt(int x, int y, out int index)
+    {
+        GetWindowSize(out var width, out var height);
+        var panel = new SDL.SDL_Rect { x = 12, y = 122, w = width - 24, h = height - 190 };
+        index = -1;
+        for (var itemIndex = 0; itemIndex < MainMenuItemCount; itemIndex++)
+        {
+            var rect = new SDL.SDL_Rect { x = panel.x + 14, y = 174 + itemIndex * 74, w = panel.w - 28, h = 56 };
+            if (Contains(rect, x, y))
+            {
+                index = itemIndex;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool TryGetPlayerCountOptionAt(int x, int y, out int playerCount)
+    {
+        GetWindowSize(out var width, out _);
+        var optionOne = new SDL.SDL_Rect { x = width / 2 - 290, y = 240, w = 240, h = 150 };
+        var optionTwo = new SDL.SDL_Rect { x = width / 2 + 50, y = 240, w = 240, h = 150 };
+        if (Contains(optionOne, x, y))
+        {
+            playerCount = 1;
+            return true;
+        }
+
+        if (Contains(optionTwo, x, y))
+        {
+            playerCount = 2;
+            return true;
+        }
+
+        playerCount = 0;
+        return false;
+    }
+
+    private bool TryGetPlayerSetupFieldAt(int x, int y, out int fieldIndex)
+    {
+        GetWindowSize(out var width, out _);
+        var playerOneRect = new SDL.SDL_Rect { x = width / 2 - 320, y = 240, w = 640, h = 72 };
+        if (Contains(playerOneRect, x, y))
+        {
+            fieldIndex = 0;
+            return true;
+        }
+
+        if (_playerProfileService.PlayerCount == 2)
+        {
+            var playerTwoRect = new SDL.SDL_Rect { x = width / 2 - 320, y = 340, w = 640, h = 72 };
+            if (Contains(playerTwoRect, x, y))
+            {
+                fieldIndex = 1;
+                return true;
+            }
+        }
+
+        fieldIndex = -1;
+        return false;
+    }
+
+    private bool TryGetSongRowIndexAt(int x, int y, bool isJukebox, out int songIndex)
+    {
+        var (listLeft, startY, listWidth, availableHeight) = GetSongListLayout(isJukebox);
+        var songs = isJukebox
+            ? GetFilteredSongs(_jukeboxSearch, _jukeboxSortMode, _jukeboxTypeFilter)
+            : GetFilteredSongs(_songBrowseSearch, _songBrowseSortMode, _songBrowseTypeFilter);
+        var visibleCount = GetVisibleSongRowCount(availableHeight);
+        var scrollStart = ClampSongScrollOffset(isJukebox ? _jukeboxScrollOffset : _songBrowseScrollOffset, songs.Count, visibleCount);
+
+        for (var row = 0; row < visibleCount && scrollStart + row < songs.Count; row++)
+        {
+            var rect = new SDL.SDL_Rect { x = listLeft + 16, y = startY + 18 + row * 66, w = listWidth - 32, h = 54 };
+            if (Contains(rect, x, y))
+            {
+                songIndex = scrollStart + row;
+                return true;
+            }
+        }
+
+        songIndex = -1;
+        return false;
+    }
+
+    private void ScrollSongList(ref int scrollOffset, ref int selectedIndex, string search, SongSortMode sortMode, SongTypeFilter typeFilter, int delta, bool isJukebox)
+    {
+        var songs = GetFilteredSongs(search, sortMode, typeFilter);
+        var visibleCount = GetVisibleSongRowCount(GetSongListLayout(isJukebox).availableHeight);
+        scrollOffset = ClampSongScrollOffset(scrollOffset + delta, songs.Count, visibleCount);
+        if (songs.Count == 0)
+        {
+            selectedIndex = 0;
+            return;
+        }
+
+        selectedIndex = Math.Clamp(selectedIndex, scrollOffset, Math.Min(songs.Count - 1, scrollOffset + visibleCount - 1));
+    }
+
+    private void EnsureSongSelectionVisible(ref int scrollOffset, int selectedIndex, int songCount, bool isJukebox)
+    {
+        var visibleCount = GetVisibleSongRowCount(GetSongListLayout(isJukebox).availableHeight);
+        if (songCount <= 0)
+        {
+            scrollOffset = 0;
+            return;
+        }
+
+        if (selectedIndex < scrollOffset)
+        {
+            scrollOffset = selectedIndex;
+        }
+        else if (selectedIndex >= scrollOffset + visibleCount)
+        {
+            scrollOffset = selectedIndex - visibleCount + 1;
+        }
+
+        scrollOffset = ClampSongScrollOffset(scrollOffset, songCount, visibleCount);
+    }
+
+    private void ClampSongScrollOffset(ref int scrollOffset, int selectedIndex, int songCount, bool isJukebox)
+    {
+        var visibleCount = GetVisibleSongRowCount(GetSongListLayout(isJukebox).availableHeight);
+        scrollOffset = ClampSongScrollOffset(scrollOffset, songCount, visibleCount);
+        EnsureSongSelectionVisible(ref scrollOffset, selectedIndex, songCount, isJukebox);
+    }
+
+    private static int ClampSongScrollOffset(int scrollOffset, int songCount, int visibleCount)
+    {
+        var maxOffset = Math.Max(0, songCount - visibleCount);
+        return Math.Clamp(scrollOffset, 0, maxOffset);
+    }
+
+    private static int GetVisibleSongRowCount(int availableHeight)
+    {
+        return Math.Max(4, availableHeight / 70);
+    }
+
+    private (int left, int startY, int width, int availableHeight) GetSongListLayout(bool isJukebox)
+    {
+        GetWindowSize(out var width, out var height);
+        var leftMargin = 12;
+        var rightMargin = 12;
+        var gap = 14;
+        var listWidth = Math.Max(420, (width - leftMargin - rightMargin - gap) * (isJukebox ? 56 : 58) / 100);
+        return (leftMargin, 230, listWidth, height - 312);
+    }
+
+    private bool TryGetSettingsRowIndexAt(int x, int y, out int rowIndex)
+    {
+        if (TryGetSettingsRowRectAt(x, y, out rowIndex, out _))
+        {
+            return true;
+        }
+
+        rowIndex = -1;
+        return false;
+    }
+
+    private bool TryGetSettingsRowRectAt(int x, int y, out int rowIndex, out SDL.SDL_Rect rowRect)
+    {
+        GetWindowSize(out var width, out var height);
+        var panel = new SDL.SDL_Rect { x = 12, y = 122, w = width - 24, h = height - 190 };
+        var rowGap = 8;
+        var rowHeight = Math.Min(56, Math.Max(42, (panel.h - 52 - (rowGap * (SettingsRowCount - 1))) / SettingsRowCount));
+        var rowWidth = panel.w - 34;
+        var xPos = panel.x + 17;
+        var yPos = panel.y + 20;
+
+        for (var currentRow = 0; currentRow < SettingsRowCount; currentRow++)
+        {
+            var rect = new SDL.SDL_Rect { x = xPos, y = yPos, w = rowWidth, h = rowHeight };
+            if (Contains(rect, x, y))
+            {
+                rowIndex = currentRow;
+                rowRect = rect;
+                return true;
+            }
+
+            yPos += rowHeight + rowGap;
+        }
+
+        rowIndex = -1;
+        rowRect = default;
+        return false;
+    }
+
+    private bool TryGetSongLibrarySortButtonAt(int x, int y, out SongSortMode sortMode)
+    {
+        GetWindowSize(out var width, out _);
+        var buttons = GetSongLibrarySortButtons(width);
+        for (var index = 0; index < buttons.Length; index++)
+        {
+            if (Contains(buttons[index], x, y))
+            {
+                sortMode = (SongSortMode)index;
+                return true;
+            }
+        }
+
+        sortMode = SongSortMode.Title;
+        return false;
+    }
+
+    private bool TryGetSongLibraryFilterButtonAt(int x, int y, out SongTypeFilter typeFilter)
+    {
+        GetWindowSize(out var width, out _);
+        var buttons = GetSongLibraryFilterButtons(width);
+        for (var index = 0; index < buttons.Length; index++)
+        {
+            if (Contains(buttons[index], x, y))
+            {
+                typeFilter = (SongTypeFilter)index;
+                return true;
+            }
+        }
+
+        typeFilter = SongTypeFilter.All;
+        return false;
     }
 
     private static Song? GetSelectedSong(IReadOnlyList<Song> songs, int index)
@@ -1651,10 +2230,66 @@ public sealed class SdlShellApp : IDisposable
         DrawText(_smallFont, string.IsNullOrWhiteSpace(text) ? placeholder : text, x + 16, y + 13, string.IsNullOrWhiteSpace(text) ? new SDL.SDL_Color { r = 128, g = 148, b = 164, a = 255 } : White());
     }
 
-    private void DrawSongList(IReadOnlyList<Song> songs, int selectedIndex, int startY, int width, int left, int availableHeight)
+    private void DrawSongLibraryControls(int x, int y, int width, SongSortMode sortMode, SongTypeFilter typeFilter)
     {
-        var visibleCount = Math.Max(4, availableHeight / 70);
-        var scrollStart = Math.Max(0, selectedIndex - visibleCount + 1);
+        DrawText(_smallFont, "Sort", x, y + 10, AccentGold());
+        var sortButtons = GetSongLibrarySortButtons(width);
+        var sortLabels = new[] { "Title", "Artist", "Solo/Duet" };
+        for (var index = 0; index < sortButtons.Length; index++)
+        {
+            DrawSegmentButton(sortButtons[index], sortLabels[index], (int)sortMode == index);
+        }
+
+        DrawText(_smallFont, "Filter", x + 560, y + 10, AccentGold());
+        var filterButtons = GetSongLibraryFilterButtons(width);
+        var filterLabels = new[] { "All", "Solo", "Duet" };
+        for (var index = 0; index < filterButtons.Length; index++)
+        {
+            DrawSegmentButton(filterButtons[index], filterLabels[index], (int)typeFilter == index);
+        }
+    }
+
+    private void DrawSegmentButton(SDL.SDL_Rect rect, string label, bool selected)
+    {
+        FillRect(rect, selected ? new SDL.SDL_Color { r = 160, g = 38, b = 58, a = 230 } : new SDL.SDL_Color { r = 12, g = 22, b = 30, a = 205 });
+        DrawRect(rect, selected ? AccentGold() : new SDL.SDL_Color { r = 56, g = 78, b = 92, a = 255 });
+        DrawCenteredText(_smallFont, label, rect.x + rect.w / 2, rect.y + 9, White());
+    }
+
+    private SDL.SDL_Rect[] GetSongLibrarySortButtons(int width)
+    {
+        const int leftMargin = 12;
+        const int buttonWidth = 142;
+        const int buttonHeight = 38;
+        const int gap = 10;
+        var startX = leftMargin + 64;
+        return
+        [
+            new SDL.SDL_Rect { x = startX, y = 176, w = buttonWidth, h = buttonHeight },
+            new SDL.SDL_Rect { x = startX + buttonWidth + gap, y = 176, w = buttonWidth, h = buttonHeight },
+            new SDL.SDL_Rect { x = startX + (buttonWidth + gap) * 2, y = 176, w = buttonWidth, h = buttonHeight }
+        ];
+    }
+
+    private SDL.SDL_Rect[] GetSongLibraryFilterButtons(int width)
+    {
+        const int rightMargin = 12;
+        const int buttonWidth = 120;
+        const int buttonHeight = 38;
+        const int gap = 10;
+        var startX = width - rightMargin - ((buttonWidth * 3) + (gap * 2));
+        return
+        [
+            new SDL.SDL_Rect { x = startX, y = 176, w = buttonWidth, h = buttonHeight },
+            new SDL.SDL_Rect { x = startX + buttonWidth + gap, y = 176, w = buttonWidth, h = buttonHeight },
+            new SDL.SDL_Rect { x = startX + (buttonWidth + gap) * 2, y = 176, w = buttonWidth, h = buttonHeight }
+        ];
+    }
+
+    private void DrawSongList(IReadOnlyList<Song> songs, int selectedIndex, int scrollOffset, int startY, int width, int left, int availableHeight)
+    {
+        var visibleCount = GetVisibleSongRowCount(availableHeight);
+        var scrollStart = ClampSongScrollOffset(scrollOffset, songs.Count, visibleCount);
         var panel = new SDL.SDL_Rect { x = left, y = startY, w = width, h = availableHeight };
         FillRect(panel, new SDL.SDL_Color { r = 10, g = 20, b = 28, a = 168 });
         DrawRect(panel, AccentGold());
@@ -1668,6 +2303,18 @@ public sealed class SdlShellApp : IDisposable
             DrawRect(rect, selected ? AccentGold() : new SDL.SDL_Color { r = 52, g = 72, b = 84, a = 255 });
             DrawText(_bodyFont, song.IsDuet ? $"{song.Title} [DUET]" : song.Title, rect.x + 16, rect.y + 11, White());
             DrawText(_smallFont, song.Artist, rect.x + 16, rect.y + 31, SoftBlue());
+        }
+
+        if (songs.Count > visibleCount)
+        {
+            var track = new SDL.SDL_Rect { x = left + width - 12, y = startY + 16, w = 6, h = availableHeight - 32 };
+            FillRect(track, new SDL.SDL_Color { r = 22, g = 34, b = 42, a = 220 });
+            var thumbHeight = Math.Max(28, (int)Math.Round(track.h * (visibleCount / (double)songs.Count)));
+            var maxScroll = Math.Max(1, songs.Count - visibleCount);
+            var thumbTravel = Math.Max(0, track.h - thumbHeight);
+            var thumbY = track.y + (int)Math.Round(thumbTravel * (scrollStart / (double)maxScroll));
+            var thumb = new SDL.SDL_Rect { x = track.x, y = thumbY, w = track.w, h = thumbHeight };
+            FillRect(thumb, AccentGold());
         }
     }
 
@@ -1900,6 +2547,19 @@ public sealed class SdlShellApp : IDisposable
         _coverTextures.Clear();
     }
 
+    private void ClearTextTextureCache()
+    {
+        foreach (var cachedTexture in _textTextureCache.Values)
+        {
+            if (cachedTexture.Texture != IntPtr.Zero)
+            {
+                SDL.SDL_DestroyTexture(cachedTexture.Texture);
+            }
+        }
+
+        _textTextureCache.Clear();
+    }
+
     private void DrawProgressBar(int x, int y, int width, int height, double progress)
     {
         var outer = new SDL.SDL_Rect { x = x, y = y, w = width, h = height };
@@ -1914,64 +2574,69 @@ public sealed class SdlShellApp : IDisposable
 
     private void DrawText(IntPtr font, string text, int x, int y, SDL.SDL_Color color)
     {
-        if (font == IntPtr.Zero || string.IsNullOrWhiteSpace(text))
+        if (!TryGetTextTexture(font, text, color, out var texture, out var width, out var height))
         {
             return;
         }
-
-        var surface = SDL_ttf.TTF_RenderUTF8_Blended(font, text, color);
-        if (surface == IntPtr.Zero)
-        {
-            return;
-        }
-
-        var texture = SDL.SDL_CreateTextureFromSurface(_renderer, surface);
-        SDL.SDL_QueryTexture(texture, out _, out _, out var width, out var height);
         var target = new SDL.SDL_Rect { x = x, y = y, w = width, h = height };
         SDL.SDL_RenderCopy(_renderer, texture, IntPtr.Zero, ref target);
-        SDL.SDL_DestroyTexture(texture);
-        SDL.SDL_FreeSurface(surface);
     }
 
     private void DrawCenteredText(IntPtr font, string text, int centerX, int y, SDL.SDL_Color color)
     {
-        if (font == IntPtr.Zero || string.IsNullOrWhiteSpace(text))
+        if (!TryGetTextTexture(font, text, color, out var texture, out var width, out var height))
         {
             return;
+        }
+        var target = new SDL.SDL_Rect { x = centerX - width / 2, y = y, w = width, h = height };
+        SDL.SDL_RenderCopy(_renderer, texture, IntPtr.Zero, ref target);
+    }
+
+    private int MeasureTextWidth(IntPtr font, string text)
+    {
+        if (!TryGetTextTexture(font, text, White(), out _, out var width, out _))
+        {
+            return 0;
+        }
+        return width;
+    }
+
+    private bool TryGetTextTexture(IntPtr font, string text, SDL.SDL_Color color, out IntPtr texture, out int width, out int height)
+    {
+        texture = IntPtr.Zero;
+        width = 0;
+        height = 0;
+
+        if (_renderer == IntPtr.Zero || font == IntPtr.Zero || string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var key = new TextCacheKey(_renderer, font, text, color.r, color.g, color.b, color.a);
+        if (_textTextureCache.TryGetValue(key, out var cachedTexture) && cachedTexture.Texture != IntPtr.Zero)
+        {
+            texture = cachedTexture.Texture;
+            width = cachedTexture.Width;
+            height = cachedTexture.Height;
+            return true;
         }
 
         var surface = SDL_ttf.TTF_RenderUTF8_Blended(font, text, color);
         if (surface == IntPtr.Zero)
         {
-            return;
+            return false;
         }
 
-        var texture = SDL.SDL_CreateTextureFromSurface(_renderer, surface);
-        SDL.SDL_QueryTexture(texture, out _, out _, out var width, out var height);
-        var target = new SDL.SDL_Rect { x = centerX - width / 2, y = y, w = width, h = height };
-        SDL.SDL_RenderCopy(_renderer, texture, IntPtr.Zero, ref target);
-        SDL.SDL_DestroyTexture(texture);
+        texture = SDL.SDL_CreateTextureFromSurface(_renderer, surface);
         SDL.SDL_FreeSurface(surface);
-    }
-
-    private int MeasureTextWidth(IntPtr font, string text)
-    {
-        if (font == IntPtr.Zero || string.IsNullOrWhiteSpace(text))
+        if (texture == IntPtr.Zero)
         {
-            return 0;
+            return false;
         }
 
-        var surface = SDL_ttf.TTF_RenderUTF8_Blended(font, text, White());
-        if (surface == IntPtr.Zero)
-        {
-            return 0;
-        }
-
-        var texture = SDL.SDL_CreateTextureFromSurface(_renderer, surface);
-        SDL.SDL_QueryTexture(texture, out _, out _, out var width, out _);
-        SDL.SDL_DestroyTexture(texture);
-        SDL.SDL_FreeSurface(surface);
-        return width;
+        SDL.SDL_QueryTexture(texture, out _, out _, out width, out height);
+        _textTextureCache[key] = new CachedTextTexture(texture, width, height);
+        return true;
     }
 
     private static IntPtr OpenFont(int pointSize)
@@ -2029,6 +2694,34 @@ public sealed class SdlShellApp : IDisposable
         SDL.SDL_GetWindowSize(_window, out width, out height);
     }
 
+    private void MapMouseToRenderCoordinates(int windowX, int windowY, out int renderX, out int renderY)
+    {
+        if (_window == IntPtr.Zero)
+        {
+            renderX = windowX;
+            renderY = windowY;
+            return;
+        }
+
+        SDL.SDL_GetWindowSize(_window, out var windowWidth, out var windowHeight);
+        if (windowWidth <= 0 || windowHeight <= 0)
+        {
+            renderX = windowX;
+            renderY = windowY;
+            return;
+        }
+
+        if (_renderer != IntPtr.Zero && SDL.SDL_GetRendererOutputSize(_renderer, out var renderWidth, out var renderHeight) == 0 && renderWidth > 0 && renderHeight > 0)
+        {
+            renderX = (int)Math.Round(windowX * (renderWidth / (double)windowWidth));
+            renderY = (int)Math.Round(windowY * (renderHeight / (double)windowHeight));
+            return;
+        }
+
+        renderX = windowX;
+        renderY = windowY;
+    }
+
     private void FillRect(SDL.SDL_Rect rect, SDL.SDL_Color color)
     {
         SDL.SDL_SetRenderDrawColor(_renderer, color.r, color.g, color.b, color.a);
@@ -2045,6 +2738,11 @@ public sealed class SdlShellApp : IDisposable
     {
         var rect = new SDL.SDL_Rect { x = x, y = y, w = width, h = height };
         FillRect(rect, color);
+    }
+
+    private static bool Contains(SDL.SDL_Rect rect, int x, int y)
+    {
+        return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h;
     }
 
     private static SDL.SDL_Color White() => new() { r = 255, g = 255, b = 255, a = 255 };

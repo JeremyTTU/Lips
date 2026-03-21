@@ -22,7 +22,14 @@ public sealed class SongAssetLoader
 
         foreach (var ultraStarPath in Directory.EnumerateFiles(rootDirectory, "*.txt", SearchOption.AllDirectories))
         {
-            songs.Add(LoadSong(ultraStarPath));
+            try
+            {
+                songs.Add(LoadSong(ultraStarPath));
+            }
+            catch (Exception exception)
+            {
+                DiagnosticConsole.Warn($"Skipping song '{ultraStarPath}' because it failed to load: {exception.Message}");
+            }
         }
 
         return songs;

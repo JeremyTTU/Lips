@@ -790,60 +790,63 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             return existingTexture;
         }
 
-        IntPtr surface = IntPtr.Zero;
-        IntPtr newTexture = IntPtr.Zero;
         _videoTextureReplaceCount++;
         if (ShouldLogVerboseEvent(_videoTextureReplaceCount, 60))
         {
             DiagnosticConsole.Info($"{contextLabel}: replacing texture #{_videoTextureReplaceCount} for frame pts={frameData.PresentationTimestamp:F3}s, size={width}x{height}, pitch={frameData.Pitch}, bufferLength={frameData.BgraPixels.Length}, sample={DescribeBytes(frameData.BgraPixels)}.");
         }
 
-        fixed (byte* pixelPointer = frameData.BgraPixels)
+        var texture = existingTexture;
+        var needsNewTexture = texture == IntPtr.Zero;
+        if (!needsNewTexture)
         {
-            surface = SDL.SDL_CreateRGBSurfaceFrom(
-                (IntPtr)pixelPointer,
-                width,
-                height,
-                32,
-                frameData.Pitch,
-                0x00FF0000,
-                0x0000FF00,
-                0x000000FF,
-                0xFF000000);
-
-            if (surface == IntPtr.Zero)
+            SDL.SDL_QueryTexture(texture, out var textureFormat, out _, out var textureWidth, out var textureHeight);
+            needsNewTexture = textureWidth != width || textureHeight != height || textureFormat != SDL.SDL_PIXELFORMAT_ARGB8888;
+            if (needsNewTexture)
             {
-                DiagnosticConsole.Warn($"SDL_CreateRGBSurfaceFrom failed for {contextLabel}: {SDL.SDL_GetError()}");
+                SDL.SDL_DestroyTexture(texture);
+                texture = IntPtr.Zero;
+            }
+        }
+
+        if (needsNewTexture)
+        {
+            texture = SDL.SDL_CreateTexture(
+                renderer,
+                SDL.SDL_PIXELFORMAT_ARGB8888,
+                (int)SDL.SDL_TextureAccess.SDL_TEXTUREACCESS_STREAMING,
+                width,
+                height);
+            if (texture == IntPtr.Zero)
+            {
+                DiagnosticConsole.Warn($"SDL_CreateTexture failed for {contextLabel}: {SDL.SDL_GetError()}");
                 return existingTexture;
             }
 
-            newTexture = SDL.SDL_CreateTextureFromSurface(renderer, surface);
+            SDL.SDL_SetTextureBlendMode(texture, SDL.SDL_BlendMode.SDL_BLENDMODE_NONE);
+            if (ShouldLogVerboseEvent(_videoTextureReplaceCount, 60))
+            {
+                SDL.SDL_QueryTexture(texture, out var textureFormat, out var textureAccess, out var textureWidth, out var textureHeight);
+                DiagnosticConsole.Info($"{contextLabel}: created streaming SDL texture #{_videoTextureReplaceCount}. texture={textureWidth}x{textureHeight}, format=0x{textureFormat:X}, access={textureAccess}.");
+            }
         }
 
-        if (surface != IntPtr.Zero)
+        var fullRect = new SDL.SDL_Rect { x = 0, y = 0, w = width, h = height };
+        fixed (byte* pixelPointer = frameData.BgraPixels)
         {
-            SDL.SDL_FreeSurface(surface);
+            if (SDL.SDL_UpdateTexture(texture, ref fullRect, (IntPtr)pixelPointer, frameData.Pitch) != 0)
+            {
+                DiagnosticConsole.Warn($"SDL_UpdateTexture failed for {contextLabel}: {SDL.SDL_GetError()}");
+                if (texture != existingTexture && texture != IntPtr.Zero)
+                {
+                    SDL.SDL_DestroyTexture(texture);
+                }
+
+                return existingTexture;
+            }
         }
 
-        if (newTexture == IntPtr.Zero)
-        {
-            DiagnosticConsole.Warn($"SDL_CreateTextureFromSurface failed for {contextLabel}: {SDL.SDL_GetError()}");
-            return existingTexture;
-        }
-
-        SDL.SDL_SetTextureBlendMode(newTexture, SDL.SDL_BlendMode.SDL_BLENDMODE_NONE);
-        if (ShouldLogVerboseEvent(_videoTextureReplaceCount, 60))
-        {
-            SDL.SDL_QueryTexture(newTexture, out var textureFormat, out var textureAccess, out var textureWidth, out var textureHeight);
-            DiagnosticConsole.Info($"{contextLabel}: created SDL texture #{_videoTextureReplaceCount}. texture={textureWidth}x{textureHeight}, format=0x{textureFormat:X}, access={textureAccess}.");
-        }
-
-        if (existingTexture != IntPtr.Zero)
-        {
-            SDL.SDL_DestroyTexture(existingTexture);
-        }
-
-        return newTexture;
+        return texture;
     }
 
     private static bool ShouldLogVerboseEvent(int count, int periodicInterval)
