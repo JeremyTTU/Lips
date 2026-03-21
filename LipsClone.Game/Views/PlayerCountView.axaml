@@ -1,0 +1,46 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LipsClone.Game.Views.PlayerCountView">
+  <Grid RowDefinitions="*,Auto" Margin="10">
+    <Border Classes="card"
+            Background="#122833">
+      <StackPanel Spacing="22">
+        <TextBlock Text="How Many Players?" Classes="section" />
+        <TextBlock Text="Pick the number of singers joining this session before entering names."
+                   FontSize="18"
+                   TextWrapping="Wrap"
+                   Opacity="0.82" />
+
+        <Grid ColumnDefinitions="*,*">
+          <Button Content="1 Player"
+                  Command="{Binding ChooseOnePlayerCommand}"
+                  Classes="menu hero"
+                  Margin="0,0,12,0" />
+          <Button Grid.Column="1"
+                  Content="2 Players"
+                  Command="{Binding ChooseTwoPlayersCommand}"
+                  Classes="menu"
+                  Margin="12,0,0,0" />
+        </Grid>
+
+        <Border CornerRadius="20"
+                Padding="18"
+                Background="#173A47">
+          <TextBlock Text="{Binding SelectionSummary}" FontSize="18" TextWrapping="Wrap" />
+        </Border>
+      </StackPanel>
+    </Border>
+
+    <StackPanel Grid.Row="1"
+                Orientation="Horizontal"
+                Spacing="14"
+                Margin="0,18,0,0">
+      <Button Content="Continue"
+              Command="{Binding ContinueCommand}"
+              Classes="hero" />
+      <Button Content="Back"
+              Command="{Binding BackCommand}"
+              Classes="ghost" />
+    </StackPanel>
+  </Grid>
+</UserControl>

@@ -1,0 +1,32 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:LipsClone.Game.Controls"
+             x:Class="LipsClone.Game.Views.GameplayView">
+  <Grid>
+    <Border Background="#081015" />
+    <controls:GameplayOverlayControl SceneState="{Binding SceneState}" />
+
+    <Border HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            Margin="20,20,0,0"
+            CornerRadius="18"
+            Padding="12,8"
+            Background="#99061218">
+      <TextBlock Text="{Binding MediaBackendStatus}"
+                 MaxWidth="420"
+                 Foreground="White"
+                 TextWrapping="Wrap" />
+    </Border>
+
+    <Border HorizontalAlignment="Right"
+            VerticalAlignment="Top"
+            Margin="0,20,20,0"
+            CornerRadius="18"
+            Padding="10,8"
+            Background="#99061218">
+      <Button Content="Exit Gameplay"
+              Command="{Binding BackCommand}"
+              Classes="ghost" />
+    </Border>
+  </Grid>
+</UserControl>

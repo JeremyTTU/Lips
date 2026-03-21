@@ -1,0 +1,42 @@
+[
+  {
+    "apiId": 28458,
+    "artist": "Bangles",
+    "title": "Walk Like An Egyptian [DUET]",
+    "dirName": "Bangles - Walk Like An Egyptian [DUET]",
+    "songDir": "/Users/jeremy/Documents/Lips/LipsClone.Game/Assets/songs/Bangles - Walk Like An Egyptian [DUET]",
+    "downloadedAt": "2026-03-21T04:41:45.104Z"
+  },
+  {
+    "apiId": 5498,
+    "artist": "Lady Gaga feat. Colby O’Donis",
+    "title": "Just Dance",
+    "dirName": "Lady Gaga feat Colby O’Donis - Just Dance",
+    "songDir": "/Users/jeremy/Documents/Lips/LipsClone.Game/Assets/songs/Lady Gaga feat Colby O’Donis - Just Dance",
+    "downloadedAt": "2026-03-21T04:19:23.672Z"
+  },
+  {
+    "apiId": 7303,
+    "artist": "Lady Gaga",
+    "title": "Paparazzi",
+    "dirName": "Lady Gaga - Paparazzi",
+    "songDir": "/Users/jeremy/Documents/Lips/LipsClone.Game/Assets/songs/Lady Gaga - Paparazzi",
+    "downloadedAt": "2026-03-21T04:19:16.270Z"
+  },
+  {
+    "apiId": 11052,
+    "artist": "Lady Gaga",
+    "title": "Bad Romance",
+    "dirName": "Lady Gaga - Bad Romance",
+    "songDir": "/Users/jeremy/Documents/Lips/LipsClone.Game/Assets/songs/Lady Gaga - Bad Romance",
+    "downloadedAt": "2026-03-21T04:19:05.410Z"
+  },
+  {
+    "apiId": 25260,
+    "artist": "Lady Gaga",
+    "title": "Poker Face",
+    "dirName": "Lady Gaga - Poker Face",
+    "songDir": "/Users/jeremy/Documents/Lips/LipsClone.Game/Assets/songs/Lady Gaga - Poker Face",
+    "downloadedAt": "2026-03-21T04:18:52.801Z"
+  }
+]

@@ -11,8 +11,8 @@ public sealed class MainMenuViewModel : ViewModelBase
     {
         StartSingingCommand = new RelayCommand(() =>
         {
-            notificationService.Publish("Main performance gameplay is the next milestone. Opening the jukebox so you can browse songs and media now.");
-            navigationService.Navigate(AppScreen.Jukebox);
+            notificationService.Publish("Choose how many players are joining the performance.");
+            navigationService.Navigate(AppScreen.PlayerCount);
         });
 
         OpenJukeboxCommand = new RelayCommand(() => navigationService.Navigate(AppScreen.Jukebox));

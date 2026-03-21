@@ -13,9 +13,11 @@ public sealed class UltraStarSongParser
         var artist = "Unknown Artist";
         var bpm = 0d;
         var gap = TimeSpan.Zero;
+        var videoGap = TimeSpan.Zero;
         string? audioFilePath = null;
         string? backgroundVideoPath = null;
         var pitchWindows = new List<PitchWindow>();
+        var currentPart = VocalPart.Shared;
 
         foreach (var rawLine in File.ReadAllLines(path))
         {
@@ -27,18 +29,40 @@ public sealed class UltraStarSongParser
 
             if (line.StartsWith('#'))
             {
-                ParseHeader(line, baseDirectory, ref title, ref artist, ref bpm, ref gap, ref audioFilePath, ref backgroundVideoPath);
+                ParseHeader(line, baseDirectory, ref title, ref artist, ref bpm, ref gap, ref videoGap, ref audioFilePath, ref backgroundVideoPath);
                 continue;
             }
 
-            if (line.StartsWith('-') || line.StartsWith('E'))
+            if (line.Equals("P1", StringComparison.OrdinalIgnoreCase))
+            {
+                currentPart = VocalPart.PlayerOne;
+                continue;
+            }
+
+            if (line.Equals("P2", StringComparison.OrdinalIgnoreCase))
+            {
+                currentPart = VocalPart.PlayerTwo;
+                continue;
+            }
+
+            if (line.StartsWith('-'))
+            {
+                if (pitchWindows.Count > 0)
+                {
+                    pitchWindows[^1] = pitchWindows[^1].WithEndsPhrase(true);
+                }
+
+                continue;
+            }
+
+            if (line.StartsWith('E'))
             {
                 continue;
             }
 
             if (line[0] is ':' or '*' or 'F' or 'R')
             {
-                pitchWindows.Add(ParseNote(line, bpm, gap));
+                pitchWindows.Add(ParseNote(line, bpm, gap, currentPart));
             }
         }
 
@@ -52,7 +76,12 @@ public sealed class UltraStarSongParser
             throw new InvalidDataException($"UltraStar song file '{path}' contains no singable notes.");
         }
 
-        return new UltraStarSongDocument(title, artist, bpm, gap, audioFilePath, backgroundVideoPath, pitchWindows);
+        var orderedPitchWindows = pitchWindows
+            .OrderBy(window => window.StartTime)
+            .ThenBy(window => window.Part)
+            .ToArray();
+
+        return new UltraStarSongDocument(title, artist, bpm, gap, videoGap, audioFilePath, backgroundVideoPath, orderedPitchWindows);
     }
 
     private static void ParseHeader(
@@ -62,6 +91,7 @@ public sealed class UltraStarSongParser
         ref string artist,
         ref double bpm,
         ref TimeSpan gap,
+        ref TimeSpan videoGap,
         ref string? audioFilePath,
         ref string? backgroundVideoPath)
     {
@@ -88,6 +118,9 @@ public sealed class UltraStarSongParser
             case "GAP":
                 gap = TimeSpan.FromMilliseconds(double.Parse(value, CultureInfo.InvariantCulture));
                 break;
+            case "VIDEOGAP":
+                videoGap = TimeSpan.FromMilliseconds(double.Parse(value, CultureInfo.InvariantCulture));
+                break;
             case "MP3":
                 audioFilePath = ResolveOptionalPath(baseDirectory, value);
                 break;
@@ -97,7 +130,7 @@ public sealed class UltraStarSongParser
         }
     }
 
-    private static PitchWindow ParseNote(string line, double bpm, TimeSpan gap)
+    private static PitchWindow ParseNote(string line, double bpm, TimeSpan gap, VocalPart part)
     {
         if (bpm <= 0)
         {
@@ -117,7 +150,7 @@ public sealed class UltraStarSongParser
 
         var startTime = gap + ConvertBeatToTimeSpan(startBeat, bpm);
         var duration = ConvertBeatToTimeSpan(durationBeat, bpm);
-        return new PitchWindow(startTime, duration, pitch, lyric);
+        return new PitchWindow(startTime, duration, pitch, lyric, false, part);
     }
 
     private static TimeSpan ConvertBeatToTimeSpan(int beat, double bpm)

@@ -25,6 +25,7 @@ Format notes:
 
 - The loader reads only UltraStar Deluxe `.txt` files.
 - `#TITLE`, `#ARTIST`, `#BPM`, and `#GAP` are supported metadata headers.
+- `#VIDEOGAP` is supported and is applied as a background-video offset in gameplay.
 - `#MP3` and `#VIDEO` are resolved relative to the song folder.
 - `:` `*` `F` and `R` note rows are treated as singable notes.
 - Beat timing is converted using the UltraStar timing model from `#BPM` and `#GAP`.

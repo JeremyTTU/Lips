@@ -7,6 +7,7 @@ public sealed class UltraStarSongDocument
         string artist,
         double bpm,
         TimeSpan gap,
+        TimeSpan videoGap,
         string? audioFilePath,
         string? backgroundVideoPath,
         IReadOnlyList<PitchWindow> pitchWindows)
@@ -15,6 +16,7 @@ public sealed class UltraStarSongDocument
         Artist = artist;
         Bpm = bpm;
         Gap = gap;
+        VideoGap = videoGap;
         AudioFilePath = audioFilePath;
         BackgroundVideoPath = backgroundVideoPath;
         PitchWindows = pitchWindows;
@@ -27,6 +29,8 @@ public sealed class UltraStarSongDocument
     public double Bpm { get; }
 
     public TimeSpan Gap { get; }
+
+    public TimeSpan VideoGap { get; }
 
     public string? AudioFilePath { get; }
 

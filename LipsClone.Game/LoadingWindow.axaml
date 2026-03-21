@@ -8,6 +8,8 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         TransparencyLevelHint="Blur"
+        Topmost="True"
+        ShowActivated="True"
         Background="Transparent"
         Title="Lips Revival Loading">
   <Border CornerRadius="30"

@@ -1,0 +1,58 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LipsClone.Game.Views.SongBrowseView">
+  <Grid RowDefinitions="*,Auto" Margin="10">
+    <Grid ColumnDefinitions="360,*">
+      <Border Classes="card"
+              Background="#11252F">
+        <StackPanel Spacing="18">
+          <TextBlock Text="Browse Songs" Classes="section" />
+          <TextBlock Text="{Binding SongCountText}" FontSize="16" FontWeight="Bold" />
+          <TextBox Text="{Binding SearchText}"
+                   Watermark="Search by title or artist" />
+          <ListBox ItemsSource="{Binding Songs}"
+                   SelectedItem="{Binding SelectedSong}"
+                   ScrollViewer.VerticalScrollBarVisibility="Auto">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Border Margin="0,0,0,10" Padding="14" CornerRadius="16" Background="#183440">
+                  <StackPanel>
+                    <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="18" />
+                    <TextBlock Text="{Binding Artist}" Opacity="0.85" />
+                    <TextBlock Text="{Binding NoteCount, StringFormat='{}{0} notes'}" Opacity="0.7" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </Border>
+
+      <Border Grid.Column="1"
+              Classes="card"
+              Background="#163542"
+              Margin="24,0,0,0">
+        <StackPanel Spacing="12" VerticalAlignment="Center">
+          <TextBlock Text="{Binding SelectedSongTitle}" Classes="section" />
+          <TextBlock Text="{Binding SelectedSongArtist}" FontSize="18" Opacity="0.8" />
+          <TextBlock Text="{Binding SelectedSongDetails}" TextWrapping="Wrap" Opacity="0.8" />
+          <TextBlock Text="This selection will be remembered for the singing flow and opened in the jukebox preview next."
+                     TextWrapping="Wrap"
+                     Opacity="0.75" />
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <StackPanel Grid.Row="1"
+                Orientation="Horizontal"
+                Spacing="14"
+                Margin="0,18,0,0">
+      <Button Content="Use Selected Song"
+              Command="{Binding BrowseSongCommand}"
+              Classes="hero" />
+      <Button Content="Back"
+              Command="{Binding BackCommand}"
+              Classes="ghost" />
+    </StackPanel>
+  </Grid>
+</UserControl>

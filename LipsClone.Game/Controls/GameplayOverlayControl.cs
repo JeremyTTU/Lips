@@ -1,0 +1,214 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using LipsClone.Game.Models;
+using LipsClone.Game.UI;
+
+namespace LipsClone.Game.Controls;
+
+public sealed class GameplayOverlayControl : Control
+{
+    public static readonly StyledProperty<GameplaySceneState> SceneStateProperty =
+        AvaloniaProperty.Register<GameplayOverlayControl, GameplaySceneState>(nameof(SceneState), GameplaySceneState.Empty);
+
+    public GameplaySceneState SceneState
+    {
+        get => GetValue(SceneStateProperty);
+        set => SetValue(SceneStateProperty, value);
+    }
+
+    public GameplayOverlayControl()
+    {
+        AffectsRender<GameplayOverlayControl>(SceneStateProperty);
+    }
+
+    public override void Render(DrawingContext context)
+    {
+        base.Render(context);
+
+        var bounds = Bounds;
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            return;
+        }
+
+        DrawBackdrop(context, bounds);
+        DrawPlayerHud(context, bounds);
+
+        if (SceneState.Song is null)
+        {
+            DrawCenteredText(context, bounds.Center, "No song selected", 30, Colors.White);
+            return;
+        }
+
+        DrawPianoRoll(context, bounds, SceneState.Song, SceneState.SongTime, true, SceneState.PlayerOneName, Color.Parse("#FF445A"));
+        DrawPianoRoll(context, bounds, SceneState.Song, SceneState.SongTime, false, SceneState.PlayerTwoName, Color.Parse("#40B8FF"), SceneState.ShowPlayerTwo);
+        DrawLyrics(context, bounds, SceneState.Song, SceneState.SongTime, SceneState.ShowPlayerTwo);
+
+        if (SceneState.IsPreroll)
+        {
+            var countdown = Math.Max(1, (int)Math.Ceiling(SceneState.PrerollRemaining.TotalSeconds));
+            DrawCenteredText(context, new Point(bounds.Width / 2, bounds.Height / 2 - 150), $"Get Ready  {countdown}", 38, Colors.White);
+        }
+        else if (SceneState.IsFinished)
+        {
+            DrawCenteredText(context, new Point(bounds.Width / 2, bounds.Height / 2 - 150), "Song Complete", 38, Colors.White);
+        }
+    }
+
+    private static void DrawBackdrop(DrawingContext context, Rect bounds)
+    {
+        context.FillRectangle(new SolidColorBrush(Color.FromArgb(70, 4, 10, 14)), bounds);
+        context.DrawLine(new Pen(new SolidColorBrush(Color.Parse("#CFAF30")), 3), new Point(20, 78), new Point(bounds.Width - 20, 78));
+        context.DrawLine(new Pen(new SolidColorBrush(Color.Parse("#CFAF30")), 3), new Point(20, bounds.Height - 78), new Point(bounds.Width - 20, bounds.Height - 78));
+    }
+
+    private void DrawPlayerHud(DrawingContext context, Rect bounds)
+    {
+        DrawNameAndScore(context, new Point(34, 26), SceneState.PlayerOneName, SceneState.PlayerOneScore, Color.Parse("#FF445A"));
+
+        if (SceneState.ShowPlayerTwo)
+        {
+            DrawNameAndScore(context, new Point(34, bounds.Height - 62), SceneState.PlayerTwoName, SceneState.PlayerTwoScore, Color.Parse("#40B8FF"));
+        }
+    }
+
+    private void DrawNameAndScore(DrawingContext context, Point position, string playerName, string score, Color accent)
+    {
+        var accentBrush = new SolidColorBrush(accent);
+        context.FillRectangle(accentBrush, new Rect(position.X, position.Y + 10, 18, 18), 6);
+        DrawText(context, playerName, 24, FontWeight.Bold, Brushes.White, new Point(position.X + 28, position.Y));
+        DrawText(context, score, 24, FontWeight.Black, Brushes.White, new Point(position.X + 220, position.Y));
+    }
+
+    private void DrawPianoRoll(
+        DrawingContext context,
+        Rect bounds,
+        Song song,
+        TimeSpan currentTime,
+        bool isTop,
+        string playerName,
+        Color accent,
+        bool visible = true)
+    {
+        if (!visible && !isTop)
+        {
+            return;
+        }
+
+        var laneTop = isTop ? 100d : bounds.Height - 230d;
+        var laneHeight = 120d;
+        var laneRect = new Rect(26, laneTop, bounds.Width - 52, laneHeight);
+        var accentBrush = new SolidColorBrush(accent);
+        var guideBrush = new SolidColorBrush(Color.FromArgb(160, 18, 33, 40));
+
+        context.FillRectangle(new SolidColorBrush(Color.FromArgb(90, 9, 21, 27)), laneRect, 24);
+
+        for (var row = 0; row < 5; row++)
+        {
+            var y = laneRect.Top + row * laneHeight / 4;
+            context.DrawLine(new Pen(guideBrush, 1), new Point(laneRect.Left, y), new Point(laneRect.Right, y));
+        }
+
+        var notes = song.PitchWindows;
+        var minPitch = notes.Min(static note => note.TargetPitch) - 2;
+        var maxPitch = notes.Max(static note => note.TargetPitch) + 2;
+        var pitchRange = Math.Max(1, maxPitch - minPitch);
+        const double pixelsPerSecond = 170;
+        var centerX = laneRect.Left + laneRect.Width * 0.35;
+
+        foreach (var note in notes)
+        {
+            var delta = (note.StartTime - currentTime).TotalSeconds;
+            var noteX = centerX + delta * pixelsPerSecond;
+            var noteWidth = Math.Max(26, note.Duration.TotalSeconds * pixelsPerSecond);
+
+            if (noteX + noteWidth < laneRect.Left - 40 || noteX > laneRect.Right + 40)
+            {
+                continue;
+            }
+
+            var relativePitch = (note.TargetPitch - minPitch) / (double)pitchRange;
+            var noteY = laneRect.Bottom - 22 - relativePitch * (laneRect.Height - 30);
+            var rect = new Rect(noteX, noteY, noteWidth, 16);
+            context.FillRectangle(accentBrush, rect, 7);
+            context.DrawRectangle(new Pen(new SolidColorBrush(Colors.White), 1.4), rect, 7);
+        }
+
+        context.DrawLine(new Pen(accentBrush, 2), new Point(centerX, laneRect.Top), new Point(centerX, laneRect.Bottom));
+    }
+
+    private void DrawLyrics(DrawingContext context, Rect bounds, Song song, TimeSpan currentTime, bool showPlayerTwo)
+    {
+        var lyricNotes = song.PitchWindows
+            .Where(note => Math.Abs((note.StartTime - currentTime).TotalSeconds) < 4.5)
+            .OrderBy(note => note.StartTime)
+            .ToList();
+
+        if (lyricNotes.Count == 0)
+        {
+            return;
+        }
+
+        const double pixelsPerSecond = 170;
+        var centerX = bounds.Width * 0.5;
+        var textY = bounds.Height * 0.47;
+
+        foreach (var note in lyricNotes)
+        {
+            var delta = (note.StartTime - currentTime).TotalSeconds;
+            var x = centerX + delta * pixelsPerSecond;
+            var isActive = currentTime >= note.StartTime && currentTime <= note.StartTime + note.Duration;
+            var brush = isActive ? (IBrush)Brushes.White : new SolidColorBrush(Color.FromArgb(200, 220, 220, 220));
+            var size = isActive ? 34d : 24d;
+            DrawText(context, note.Lyric, size, FontWeight.Black, brush, new Point(x, textY), TextAlignment.Center);
+
+            if (isActive)
+            {
+                var progress = Math.Clamp((currentTime - note.StartTime).TotalMilliseconds / note.Duration.TotalMilliseconds, 0, 1);
+                var bounce = Math.Sin(progress * Math.PI) * 22;
+                context.DrawEllipse(new SolidColorBrush(Color.Parse("#FF445A")), null, new Point(x, textY - 44 - bounce), 10, 10);
+
+                if (showPlayerTwo)
+                {
+                    context.DrawEllipse(new SolidColorBrush(Color.Parse("#40B8FF")), null, new Point(x, textY + 52 + bounce), 10, 10);
+                }
+            }
+        }
+    }
+
+    private static void DrawCenteredText(DrawingContext context, Point center, string text, double fontSize, Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        var formatted = CreateText(text, fontSize, FontWeight.Black, brush, TextAlignment.Center);
+        context.DrawText(formatted, new Point(center.X - formatted.Width / 2, center.Y - formatted.Height / 2));
+    }
+
+    private static void DrawText(
+        DrawingContext context,
+        string text,
+        double fontSize,
+        FontWeight fontWeight,
+        IBrush brush,
+        Point position,
+        TextAlignment alignment = TextAlignment.Left)
+    {
+        var formatted = CreateText(text, fontSize, fontWeight, brush, alignment);
+        var x = alignment == TextAlignment.Center ? position.X - formatted.Width / 2 : position.X;
+        context.DrawText(formatted, new Point(x, position.Y));
+    }
+
+    private static FormattedText CreateText(string text, double fontSize, FontWeight fontWeight, IBrush brush, TextAlignment alignment)
+    {
+        return new FormattedText(
+            text,
+            System.Globalization.CultureInfo.InvariantCulture,
+            FlowDirection.LeftToRight,
+            new Typeface(Typeface.Default.FontFamily, FontStyle.Normal, fontWeight),
+            fontSize,
+            brush)
+        {
+            TextAlignment = alignment
+        };
+    }
+}

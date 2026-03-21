@@ -60,6 +60,18 @@
     <DataTemplate DataType="vm:MainMenuViewModel">
       <views:MainMenuView />
     </DataTemplate>
+    <DataTemplate DataType="vm:PlayerCountViewModel">
+      <views:PlayerCountView />
+    </DataTemplate>
+    <DataTemplate DataType="vm:PlayerSetupViewModel">
+      <views:PlayerSetupView />
+    </DataTemplate>
+    <DataTemplate DataType="vm:SongBrowseViewModel">
+      <views:SongBrowseView />
+    </DataTemplate>
+    <DataTemplate DataType="vm:GameplayViewModel">
+      <views:GameplayView />
+    </DataTemplate>
     <DataTemplate DataType="vm:SettingsViewModel">
       <views:SettingsView />
     </DataTemplate>

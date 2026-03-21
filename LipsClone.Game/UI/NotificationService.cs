@@ -1,3 +1,5 @@
+using LipsClone.Game.Services;
+
 namespace LipsClone.Game.UI;
 
 public sealed class NotificationService
@@ -6,6 +8,7 @@ public sealed class NotificationService
 
     public void Publish(string message)
     {
+        DiagnosticConsole.Info(message);
         NotificationPublished?.Invoke(this, message);
     }
 }
