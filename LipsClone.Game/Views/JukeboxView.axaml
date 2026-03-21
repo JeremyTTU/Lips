@@ -1,0 +1,66 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:LipsClone.Game.Controls"
+             x:Class="LipsClone.Game.Views.JukeboxView">
+  <Grid RowDefinitions="*,Auto" Margin="10">
+    <Grid ColumnDefinitions="360,*">
+      <Border Classes="card"
+              Background="#11252F">
+        <StackPanel Spacing="18">
+          <TextBlock Text="Jukebox" Classes="section" />
+          <TextBlock Text="Browse songs, inspect their note maps, and jump into background-video preview mode once MP4 files are present."
+                     TextWrapping="Wrap"
+                     Opacity="0.85" />
+
+          <ListBox ItemsSource="{Binding Songs}"
+                   SelectedItem="{Binding SelectedSong}">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Border Margin="0,0,0,10" Padding="14" CornerRadius="16" Background="#183440">
+                  <StackPanel>
+                    <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="18" />
+                    <TextBlock Text="{Binding Artist}" Opacity="0.85" />
+                    <TextBlock Text="{Binding NoteCount, StringFormat='{}{0} notes'}" Opacity="0.7" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </Border>
+
+      <StackPanel Grid.Column="1" Spacing="18" Margin="24,0,0,0">
+        <Border Classes="card"
+                Background="#163542">
+          <StackPanel Spacing="10">
+            <TextBlock Text="{Binding SelectedSongTitle}" Classes="section" />
+            <TextBlock Text="{Binding SelectedSongArtist}" FontSize="18" Opacity="0.8" />
+            <TextBlock Text="{Binding SelectedSongMediaStatus}" FontSize="16" />
+            <TextBlock Text="{Binding SelectedSongDetails}" TextWrapping="Wrap" Opacity="0.8" />
+          </StackPanel>
+        </Border>
+
+        <Border Classes="card"
+                Background="#0F2028"
+                Height="320">
+          <StackPanel Spacing="12">
+            <TextBlock Text="MIDI Note Preview" FontWeight="Bold" FontSize="20" />
+            <controls:NoteLanePreview Song="{Binding SelectedSongModel}" Height="250" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </Grid>
+
+    <StackPanel Grid.Row="1"
+                Orientation="Horizontal"
+                Spacing="14"
+                Margin="0,18,0,0">
+      <Button Content="Watch Selected Video"
+              Command="{Binding WatchCommand}"
+              Classes="hero" />
+      <Button Content="Back to Menu"
+              Command="{Binding BackCommand}"
+              Classes="ghost" />
+    </StackPanel>
+  </Grid>
+</UserControl>

@@ -1,0 +1,46 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LipsClone.Game.Views.SettingsView">
+  <Grid RowDefinitions="*,Auto" Margin="10">
+    <Border Classes="card"
+            Background="#10262F">
+      <Grid ColumnDefinitions="1*,1*">
+        <StackPanel Spacing="22">
+          <TextBlock Text="Settings" Classes="section" />
+
+          <StackPanel Spacing="8">
+            <TextBlock Text="Master Volume" FontWeight="Bold" />
+            <Slider Minimum="0" Maximum="100" Value="{Binding MasterVolume}" />
+            <TextBlock Text="{Binding MasterVolume, StringFormat='{}{0:0}%'}" />
+          </StackPanel>
+
+          <StackPanel Spacing="8">
+            <TextBlock Text="Backing Track" FontWeight="Bold" />
+            <Slider Minimum="0" Maximum="100" Value="{Binding BackingTrackVolume}" />
+            <TextBlock Text="{Binding BackingTrackVolume, StringFormat='{}{0:0}%'}" />
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel Grid.Column="1" Spacing="22" Margin="24,0,0,0">
+          <TextBlock Text="Visual Tuning" Classes="section" />
+
+          <StackPanel Spacing="8">
+            <TextBlock Text="Video Brightness" FontWeight="Bold" />
+            <Slider Minimum="0" Maximum="100" Value="{Binding VideoBrightness}" />
+            <TextBlock Text="{Binding VideoBrightness, StringFormat='{}{0:0}%'}" />
+          </StackPanel>
+
+          <CheckBox Content="Show Pitch Guide"
+                    IsChecked="{Binding ShowPitchGuide}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <Button Grid.Row="1"
+            Margin="0,18,0,0"
+            HorizontalAlignment="Left"
+            Content="Back to Menu"
+            Command="{Binding BackCommand}"
+            Classes="ghost" />
+  </Grid>
+</UserControl>

@@ -1,0 +1,45 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LipsClone.Game.Views.MainMenuView">
+  <Grid ColumnDefinitions="0.9*,1.1*" Margin="10">
+    <Border Classes="card"
+            Background="#122833"
+            Padding="26">
+      <StackPanel Spacing="14">
+        <TextBlock Text="Main Menu" Classes="section" />
+        <Button Content="Start Singing"
+                Command="{Binding StartSingingCommand}"
+                Classes="menu hero" />
+        <Button Content="Jukebox"
+                Command="{Binding OpenJukeboxCommand}"
+                Classes="menu" />
+        <Button Content="Settings"
+                Command="{Binding OpenSettingsCommand}"
+                Classes="menu" />
+        <Button Content="About"
+                Command="{Binding OpenAboutCommand}"
+                Classes="menu ghost" />
+        <Button Content="Exit"
+                Command="{Binding ExitCommand}"
+                Classes="menu ghost" />
+      </StackPanel>
+    </Border>
+
+    <Border Grid.Column="1"
+            Margin="24,0,0,0"
+            CornerRadius="30"
+            Background="#183C49"
+            Padding="30">
+      <StackPanel VerticalAlignment="Center" Spacing="18">
+        <TextBlock Text="Living Room Flow" Classes="section" />
+        <TextBlock Text="Start Singing opens the current browseable song experience. The performance scene can plug into this menu next without changing the navigation shell."
+                   TextWrapping="Wrap"
+                   FontSize="20" />
+        <TextBlock Text="Jukebox is wired to the external song assets, so every track you add through `song.json`, `.mid`, and `.lyrics` can show up here automatically."
+                   TextWrapping="Wrap"
+                   FontSize="18"
+                   Opacity="0.85" />
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

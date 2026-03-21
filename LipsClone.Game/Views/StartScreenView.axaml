@@ -1,0 +1,39 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LipsClone.Game.Views.StartScreenView">
+  <Grid ColumnDefinitions="1.2*,0.8*" Margin="10">
+    <Border Classes="card"
+            Background="#102A33"
+            Padding="34">
+      <StackPanel VerticalAlignment="Center" Spacing="22">
+        <TextBlock Text="Lips Revival" Classes="title" />
+        <TextBlock Text="A living-room karaoke shell with a bold start screen, a desktop menu flow, and external song assets driving the music data."
+                   FontSize="22"
+                   TextWrapping="Wrap"
+                   MaxWidth="650" />
+        <TextBlock Text="Built in C#, structured with classes, services, and event-driven navigation."
+                   FontSize="16"
+                   Opacity="0.8" />
+        <Button Content="Enter Main Menu"
+                Command="{Binding ContinueCommand}"
+                Classes="hero"
+                Width="240" />
+      </StackPanel>
+    </Border>
+
+    <Border Grid.Column="1"
+            Margin="22,0,0,0"
+            CornerRadius="32"
+            Background="#183742"
+            Padding="20">
+      <StackPanel VerticalAlignment="Center" Spacing="14">
+        <TextBlock Text="Tonight's Features" Classes="section" />
+        <TextBlock Text="Start Screen" FontSize="20" FontWeight="Bold" />
+        <TextBlock Text="Main Menu" FontSize="20" FontWeight="Bold" />
+        <TextBlock Text="Settings" FontSize="20" FontWeight="Bold" />
+        <TextBlock Text="Jukebox" FontSize="20" FontWeight="Bold" />
+        <TextBlock Text="About" FontSize="20" FontWeight="Bold" />
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

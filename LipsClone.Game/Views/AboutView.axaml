@@ -1,0 +1,29 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LipsClone.Game.Views.AboutView">
+  <Grid RowDefinitions="*,Auto" Margin="10">
+    <Border Classes="card"
+            Background="#122A34">
+      <StackPanel Spacing="20">
+        <TextBlock Text="About" Classes="section" />
+        <TextBlock Text="{Binding Summary}"
+                   TextWrapping="Wrap"
+                   FontSize="20" />
+        <TextBlock Text="{Binding TechDetails}"
+                   TextWrapping="Wrap"
+                   FontSize="18"
+                   Opacity="0.85" />
+        <TextBlock Text="This shell is ready for a future gameplay scene, microphone input, and a real media player without throwing away the current menu architecture."
+                   TextWrapping="Wrap"
+                   Opacity="0.75" />
+      </StackPanel>
+    </Border>
+
+    <Button Grid.Row="1"
+            Margin="0,18,0,0"
+            HorizontalAlignment="Left"
+            Content="Back to Menu"
+            Command="{Binding BackCommand}"
+            Classes="ghost" />
+  </Grid>
+</UserControl>
