@@ -1366,6 +1366,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             totalWidth = widths.Sum() + wordSpacing * Math.Max(0, widths.Length - 1);
         }
         var x = centerX - totalWidth / 2;
+        var wordCenters = new int[visualNotes.Count];
+        var ballBaselineY = y - 28;
 
         for (var index = 0; index < visualNotes.Count; index++)
         {
@@ -1375,6 +1377,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             var isActive = currentTime >= note.StartTime && currentTime <= endTime;
             var isPast = currentTime > endTime;
             var drawFont = isPrimaryLine && isActive ? renderFont : inactiveFont;
+            var wordCenterX = x + widths[index] / 2;
+            wordCenters[index] = wordCenterX;
             var color = isPrimaryLine
                 ? isActive
                     ? WithAlpha(accentColor, alphaOverride)
@@ -1388,18 +1392,80 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 DrawTextWithShadow(renderer, drawFont, text, x, y, color, new SDL.SDL_Color { r = 0, g = 0, b = 0, a = (byte)Math.Min(200, (int)alphaOverride) });
             }
 
-            if (isPrimaryLine && isActive)
-            {
-                var progress = note.Duration > TimeSpan.Zero
-                    ? Math.Clamp((currentTime - note.StartTime).TotalMilliseconds / note.Duration.TotalMilliseconds, 0, 1)
-                    : 0;
-                var bounce = (int)(Math.Sin(progress * Math.PI) * 18);
-                var wordCenterX = x + widths[index] / 2;
-                DrawFilledCircle(renderer, wordCenterX, y - 28 - bounce, 9, accentColor);
-            }
-
             x += widths[index] + wordSpacing;
         }
+
+        if (!isPrimaryLine)
+        {
+            return;
+        }
+
+        var ballPosition = ResolvePhraseBallPosition(phrase, wordCenters, ballBaselineY, currentTime);
+        if (ballPosition is { } resolvedBallPosition)
+        {
+            DrawFilledCircle(renderer, resolvedBallPosition.X, resolvedBallPosition.Y, 9, accentColor);
+        }
+    }
+
+    private static (int X, int Y)? ResolvePhraseBallPosition(
+        LyricPhrase phrase,
+        IReadOnlyList<int> wordCenters,
+        int baselineY,
+        TimeSpan currentTime)
+    {
+        if (phrase.Notes.Count == 0 || wordCenters.Count != phrase.Notes.Count)
+        {
+            return null;
+        }
+
+        for (var index = 0; index < phrase.Notes.Count; index++)
+        {
+            var note = phrase.Notes[index];
+            var noteEnd = note.StartTime + note.Duration;
+            if (currentTime < note.StartTime || currentTime > noteEnd)
+            {
+                continue;
+            }
+
+            var progress = note.Duration > TimeSpan.Zero
+                ? Math.Clamp((currentTime - note.StartTime).TotalMilliseconds / note.Duration.TotalMilliseconds, 0d, 1d)
+                : 0d;
+            var bounce = (int)Math.Round(Math.Sin(progress * Math.PI) * 18d);
+            return (wordCenters[index], baselineY - bounce);
+        }
+
+        var nextIndex = -1;
+        for (var index = 0; index < phrase.Notes.Count; index++)
+        {
+            if (currentTime < phrase.Notes[index].StartTime)
+            {
+                nextIndex = index;
+                break;
+            }
+        }
+
+        var previousIndex = nextIndex >= 0 ? nextIndex - 1 : phrase.Notes.Count - 1;
+        if (previousIndex >= 0 && nextIndex >= 0)
+        {
+            var previousEnd = phrase.Notes[previousIndex].StartTime + phrase.Notes[previousIndex].Duration;
+            var nextStart = phrase.Notes[nextIndex].StartTime;
+            if (nextStart > previousEnd && currentTime >= previousEnd && currentTime <= nextStart)
+            {
+                var gapProgress = Math.Clamp((currentTime - previousEnd).TotalMilliseconds / (nextStart - previousEnd).TotalMilliseconds, 0d, 1d);
+                var interpolatedX = (int)Math.Round(wordCenters[previousIndex] + ((wordCenters[nextIndex] - wordCenters[previousIndex]) * gapProgress));
+                var bounce = (int)Math.Round(Math.Sin(gapProgress * Math.PI) * 18d);
+                return (interpolatedX, baselineY - bounce);
+            }
+        }
+
+        if (nextIndex >= 0)
+        {
+            return (wordCenters[nextIndex], baselineY);
+        }
+
+        return previousIndex >= 0
+            ? (wordCenters[previousIndex], baselineY)
+            : null;
     }
 
     private static IReadOnlyList<LyricPhrase> GetLyricPhrases(Song song, VocalPart part)

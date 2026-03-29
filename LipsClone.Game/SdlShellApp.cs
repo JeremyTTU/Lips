@@ -53,7 +53,7 @@ public sealed class SdlShellApp : IDisposable
     private SongPreloadProgress _loadingProgress = new(0, 0, "Booting", "Preparing the stage...");
     private DemucsBatchProgress _demucsProgress = DemucsBatchProgress.Empty;
     private readonly List<string> _demucsLogLines = [];
-    private AppScreen _postLoadScreen = AppScreen.Start;
+    private AppScreen _postLoadScreen = AppScreen.MainMenu;
     private string _statusMessage = "Preparing the SDL stage.";
     private string _songBrowseSearch = string.Empty;
     private string _jukeboxSearch = string.Empty;
@@ -133,7 +133,7 @@ public sealed class SdlShellApp : IDisposable
         _gameplayRunner.Completed += (_, _) => _gameplayFinishedPending = true;
 
         InitializeSdl();
-        BeginLoadingSongs("Preparing song cache", AppScreen.Start, reload: false);
+        BeginLoadingSongs("Preparing song cache", AppScreen.MainMenu, reload: false);
     }
 
     public void Run()
@@ -390,7 +390,7 @@ public sealed class SdlShellApp : IDisposable
         _isLoading = false;
         _loadingDelayStarted = false;
         _navigationService.Navigate(_postLoadScreen);
-        _statusMessage = "Song cache ready. Press Enter to move through the menus.";
+        _statusMessage = "Song cache ready. Main menu is ready.";
     }
 
     private void Render()

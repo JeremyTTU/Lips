@@ -29,9 +29,9 @@ public sealed class MainWindowViewModel : ViewModelBase
         Jukebox = new JukeboxViewModel(jukeboxService, navigationService);
         About = new AboutViewModel(navigationService);
 
-        _currentScreen = StartScreen;
-        _currentScreenTitle = "Start Screen";
-        _statusMessage = "Boot sequence complete. Press Enter on the start screen to step into the menu.";
+        _currentScreen = MainMenu;
+        _currentScreenTitle = "Main Menu";
+        _statusMessage = "Boot sequence complete. Main menu is ready.";
 
         _navigationService.ScreenChanged += (_, screen) => ApplyScreen(screen);
         notificationService.NotificationPublished += (_, message) =>
