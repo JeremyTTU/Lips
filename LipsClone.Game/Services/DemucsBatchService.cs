@@ -6,7 +6,10 @@ namespace LipsClone.Game.Services;
 public sealed class DemucsBatchService
 {
     private static readonly string[] SupportedAudioExtensions = [".mp3", ".wav", ".flac", ".m4a", ".ogg", ".mp4"];
-    private static readonly string[] DemucsStemCandidates = ["no_vocals.wav", "no_vocals.flac", "no_vocals.mp3"];
+    private static readonly string[] StemOutputExtensionsByPreference = [".mp3", ".flac", ".wav"];
+    private static readonly string[] PlaybackStemCandidates = ["no_vocals.mp3", "no_vocals.flac", "no_vocals.wav", "minus_vocals.mp3", "minus_vocals.flac", "minus_vocals.wav"];
+    private static readonly string[] VocalStemCandidates = ["vocals.mp3", "vocals.flac", "vocals.wav"];
+    private static readonly string[] RequiredStemBaseNames = ["vocals", "no_vocals"];
     private static readonly string[] DemucsPythonCandidates =
     [
         Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".demucs-venv", "bin", "python"),
@@ -31,6 +34,7 @@ public sealed class DemucsBatchService
             return;
         }
 
+        var runtime = await ResolveDemucsRuntimeAsync(cancellationToken);
         var processed = 0;
         var succeeded = 0;
         var failed = 0;
@@ -52,7 +56,7 @@ public sealed class DemucsBatchService
 
             try
             {
-                await RunDemucsForSongAsync(job, line =>
+                await RunDemucsForSongAsync(job, runtime, line =>
                 {
                     progress?.Report(new DemucsBatchProgress(
                         jobs.Length,
@@ -113,28 +117,12 @@ public sealed class DemucsBatchService
 
     public static string? FindSeparatedPlaybackTrack(Song song)
     {
-        var songFolder = ResolveSongFolder(song);
-        if (string.IsNullOrWhiteSpace(songFolder))
-        {
-            return null;
-        }
+        return FindSeparatedStemSet(song)?.AccompanimentPath;
+    }
 
-        var demucsFolder = Path.Combine(songFolder, "demucs");
-        if (!Directory.Exists(demucsFolder))
-        {
-            return null;
-        }
-
-        foreach (var candidate in DemucsStemCandidates)
-        {
-            var path = Path.Combine(demucsFolder, candidate);
-            if (File.Exists(path))
-            {
-                return path;
-            }
-        }
-
-        return null;
+    public static string? FindSeparatedVocalsTrack(Song song)
+    {
+        return FindSeparatedStemSet(song)?.VocalsPath;
     }
 
     private static IReadOnlyList<DemucsSongJob> BuildJobs(IEnumerable<Song> songs)
@@ -188,10 +176,69 @@ public sealed class DemucsBatchService
 
     private static bool HasSeparatedOutputs(string songFolder)
     {
-        return DemucsStemCandidates.Any(candidate => File.Exists(Path.Combine(songFolder, "demucs", candidate)));
+        var demucsFolder = Path.Combine(songFolder, "demucs");
+        return RequiredStemBaseNames.All(stemName => TryFindStemPath(demucsFolder, stemName) is not null);
     }
 
-    private static async Task RunDemucsForSongAsync(DemucsSongJob job, Action<string> reportLine, CancellationToken cancellationToken)
+    private static SeparatedStemSet? FindSeparatedStemSet(Song song)
+    {
+        var songFolder = ResolveSongFolder(song);
+        if (string.IsNullOrWhiteSpace(songFolder))
+        {
+            return null;
+        }
+
+        SeparatedStemSet? accompanimentOnlySet = null;
+        foreach (var root in GetStemSearchRoots(songFolder))
+        {
+            if (!Directory.Exists(root))
+            {
+                continue;
+            }
+
+            foreach (var directory in EnumerateStemDirectories(root))
+            {
+                var accompanimentPath = TryFindStemPath(directory, PlaybackStemCandidates);
+                if (accompanimentPath is null)
+                {
+                    continue;
+                }
+
+                var vocalsPath = TryFindStemPath(directory, VocalStemCandidates);
+                if (vocalsPath is not null)
+                {
+                    return new SeparatedStemSet(accompanimentPath, vocalsPath);
+                }
+
+                accompanimentOnlySet ??= new SeparatedStemSet(accompanimentPath, null);
+            }
+        }
+
+        return accompanimentOnlySet;
+    }
+
+    private static IEnumerable<string> GetStemSearchRoots(string songFolder)
+    {
+        yield return Path.Combine(songFolder, "demucs");
+        yield return Path.Combine(songFolder, "separated");
+    }
+
+    private static IEnumerable<string> EnumerateStemDirectories(string root)
+    {
+        yield return root;
+
+        foreach (var directory in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
+                     .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        {
+            yield return directory;
+        }
+    }
+
+    private static async Task RunDemucsForSongAsync(
+        DemucsSongJob job,
+        DemucsRuntime runtime,
+        Action<string> reportLine,
+        CancellationToken cancellationToken)
     {
         var tempRoot = Path.Combine(job.SongFolder, ".demucs-work");
         var finalRoot = Path.Combine(job.SongFolder, "demucs");
@@ -207,12 +254,13 @@ public sealed class DemucsBatchService
 
         try
         {
+            reportLine($"Using Demucs default model on '{runtime.Device}'.");
+
             process = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
-                    FileName = ResolveDemucsPythonPath(),
-                    Arguments = $"-m demucs.separate -n htdemucs --two-stems vocals -o \"{tempRoot}\" \"{job.AudioPath}\"",
+                    FileName = runtime.PythonPath,
                     WorkingDirectory = job.SongFolder,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
@@ -221,6 +269,21 @@ public sealed class DemucsBatchService
                 },
                 EnableRaisingEvents = true
             };
+
+            process.StartInfo.ArgumentList.Add("-m");
+            process.StartInfo.ArgumentList.Add("demucs.separate");
+            process.StartInfo.ArgumentList.Add("--two-stems");
+            process.StartInfo.ArgumentList.Add("vocals");
+            process.StartInfo.ArgumentList.Add("--mp3");
+            process.StartInfo.ArgumentList.Add("--mp3-bitrate");
+            process.StartInfo.ArgumentList.Add("320");
+            process.StartInfo.ArgumentList.Add("--mp3-preset");
+            process.StartInfo.ArgumentList.Add("2");
+            process.StartInfo.ArgumentList.Add("--device");
+            process.StartInfo.ArgumentList.Add(runtime.Device);
+            process.StartInfo.ArgumentList.Add("--out");
+            process.StartInfo.ArgumentList.Add(tempRoot);
+            process.StartInfo.ArgumentList.Add(job.AudioPath);
 
             if (!process.Start())
             {
@@ -295,6 +358,13 @@ public sealed class DemucsBatchService
         }
     }
 
+    private static async Task<DemucsRuntime> ResolveDemucsRuntimeAsync(CancellationToken cancellationToken)
+    {
+        var pythonPath = ResolveDemucsPythonPath();
+        var device = await DetectDemucsDeviceAsync(pythonPath, cancellationToken);
+        return new DemucsRuntime(pythonPath, device);
+    }
+
     private static async Task PumpReaderAsync(StreamReader reader, Action<string> reportLine, CancellationToken cancellationToken)
     {
         while (true)
@@ -332,24 +402,191 @@ public sealed class DemucsBatchService
         return "python3";
     }
 
+    private static async Task<string> DetectDemucsDeviceAsync(string pythonPath, CancellationToken cancellationToken)
+    {
+        const string detectionScript =
+            "device = \"cpu\"\n" +
+            "try:\n" +
+            "    import torch\n" +
+            "    if torch.cuda.is_available():\n" +
+            "        device = \"cuda\"\n" +
+            "    elif getattr(torch.backends, \"mps\", None) and torch.backends.mps.is_available():\n" +
+            "        device = \"mps\"\n" +
+            "except Exception:\n" +
+            "    pass\n" +
+            "print(device)\n";
+
+        Process? process = null;
+
+        try
+        {
+            process = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = pythonPath,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                }
+            };
+
+            process.StartInfo.ArgumentList.Add("-c");
+            process.StartInfo.ArgumentList.Add(detectionScript);
+
+            if (!process.Start())
+            {
+                return "cpu";
+            }
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+
+            await process.WaitForExitAsync(cancellationToken);
+
+            var stdout = (await stdoutTask).Trim();
+            _ = await stderrTask;
+
+            return stdout is "cuda" or "mps" or "cpu" ? stdout : "cpu";
+        }
+        catch (OperationCanceledException)
+        {
+            if (process is { HasExited: false })
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // Best effort cancellation cleanup.
+                }
+            }
+
+            throw;
+        }
+        catch
+        {
+            if (process is { HasExited: false })
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // Best effort cleanup after detection failure.
+                }
+            }
+
+            return "cpu";
+        }
+        finally
+        {
+            process?.Dispose();
+        }
+    }
+
     private static void MoveSeparatedOutputs(string tempRoot, string finalRoot)
     {
-        var files = Directory
+        var stemFiles = Directory
             .EnumerateFiles(tempRoot, "*.*", SearchOption.AllDirectories)
-            .Where(path => SupportedAudioExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
-            .ToArray();
+            .Where(path => StemOutputExtensionsByPreference.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+            .Select(path => new
+            {
+                Path = path,
+                StemName = Path.GetFileNameWithoutExtension(path),
+                Extension = Path.GetExtension(path)
+            })
+            .Where(file => RequiredStemBaseNames.Contains(file.StemName, StringComparer.OrdinalIgnoreCase))
+            .GroupBy(file => file.StemName, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group
+                    .OrderBy(file => Array.FindIndex(
+                        StemOutputExtensionsByPreference,
+                        extension => string.Equals(extension, file.Extension, StringComparison.OrdinalIgnoreCase)))
+                    .First()
+                    .Path,
+                StringComparer.OrdinalIgnoreCase);
 
-        if (files.Length == 0)
+        if (stemFiles.Count == 0)
         {
             throw new InvalidOperationException("Demucs did not produce any stem files.");
         }
 
-        foreach (var sourcePath in files)
+        foreach (var stemName in RequiredStemBaseNames)
+        {
+            if (!stemFiles.TryGetValue(stemName, out var sourcePath))
+            {
+                throw new InvalidOperationException($"Demucs did not produce the expected '{stemName}' stem.");
+            }
+        }
+
+        ClearExistingStemOutputs(finalRoot);
+
+        foreach (var sourcePath in stemFiles.Values)
         {
             var targetPath = Path.Combine(finalRoot, Path.GetFileName(sourcePath));
             File.Copy(sourcePath, targetPath, overwrite: true);
         }
     }
 
+    private static void ClearExistingStemOutputs(string finalRoot)
+    {
+        foreach (var stemName in RequiredStemBaseNames)
+        {
+            foreach (var extension in StemOutputExtensionsByPreference)
+            {
+                var path = Path.Combine(finalRoot, $"{stemName}{extension}");
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+        }
+    }
+
+    private static string? TryFindStemPath(string demucsFolder, string stemName)
+    {
+        if (!Directory.Exists(demucsFolder))
+        {
+            return null;
+        }
+
+        foreach (var extension in StemOutputExtensionsByPreference)
+        {
+            var path = Path.Combine(demucsFolder, $"{stemName}{extension}");
+            if (File.Exists(path))
+            {
+                return path;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? TryFindStemPath(string directory, IReadOnlyList<string> candidates)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return null;
+        }
+
+        foreach (var candidate in candidates)
+        {
+            var path = Path.Combine(directory, candidate);
+            if (File.Exists(path))
+            {
+                return path;
+            }
+        }
+
+        return null;
+    }
+
     private sealed record DemucsSongJob(Song Song, string AudioPath, string SongFolder);
+    private sealed record DemucsRuntime(string PythonPath, string Device);
+    private sealed record SeparatedStemSet(string AccompanimentPath, string? VocalsPath);
 }

@@ -10,6 +10,11 @@ namespace LipsClone.Game.Services;
 public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 {
     private const double TargetFramesPerSecond = 120d;
+    private const double VocalLevelStepPercent = 10d;
+    private const double MinimumPitchConfidence = 0.40d;
+    private const double AcceptablePitchDeltaSemitones = 1.05d;
+    private const double FullAccuracyPitchDeltaSemitones = 1.05d;
+    private static readonly TimeSpan GameplayOverlayStatusDuration = TimeSpan.FromSeconds(1.6);
     private static bool _loggedRenderCopyFailure;
     private static int _videoTextureReplaceCount;
     private static int _videoRenderCopyCount;
@@ -33,6 +38,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
     private TimeSpan _embeddedFinishedMediaTime = TimeSpan.Zero;
     private long _embeddedLastRenderTimestamp;
     private double _embeddedSmoothedRenderFps;
+    private string? _gameplayOverlayStatus;
+    private long _gameplayOverlayStatusUntilTimestamp;
 
     private static TimeSpan ResolveChartOffset(GameplayLaunchContext context)
     {
@@ -51,6 +58,24 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
     public bool IsRunning => _gameplayProcess is { HasExited: false } || _embeddedContext is not null;
 
     public bool IsAwaitingResultsAcknowledgement => _embeddedAwaitingResultsAcknowledgement;
+
+    public bool TryAdjustEmbeddedVocalLevel(int direction)
+    {
+        if (_embeddedAudioPlayback is null)
+        {
+            ShowGameplayOverlayStatus("Vocal mix unavailable");
+            return false;
+        }
+
+        if (!_embeddedAudioPlayback.TryAdjustVocalLevel(direction * VocalLevelStepPercent, out var vocalLevelPercent))
+        {
+            ShowGameplayOverlayStatus("Vocal mix unavailable");
+            return false;
+        }
+
+        ShowGameplayOverlayStatus($"Vocals {vocalLevelPercent:0}%");
+        return true;
+    }
 
     public void Start(GameplayLaunchContext context)
     {
@@ -203,6 +228,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             : isPreroll
             ? TimeSpan.Zero
             : _embeddedAudioPlayback?.Position ?? MaxZero(elapsed - countdownDuration);
+        _embeddedAudioPlayback?.Update();
         var chartOffset = ResolveChartOffset(_embeddedContext);
         var chartTime = mediaTime + chartOffset;
         _embeddedPerformanceState?.Update(chartTime);
@@ -247,6 +273,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             _embeddedLastPresentedFramePts,
             _embeddedDecoder?.NominalFramesPerSecond ?? 0,
             renderFps,
+            GetGameplayOverlayStatus(),
             outputWidth,
             outputHeight,
             presentFrame: false);
@@ -454,12 +481,37 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         _embeddedAwaitingResultsAcknowledgement = false;
         _embeddedFinishedMediaTime = TimeSpan.Zero;
         _embeddedLastPresentedFramePts = -1;
+        _gameplayOverlayStatus = null;
+        _gameplayOverlayStatusUntilTimestamp = 0;
 
         if (raiseCompleted)
         {
             PublishStatus("Embedded SDL gameplay finished.");
             Completed?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    private void ShowGameplayOverlayStatus(string message)
+    {
+        _gameplayOverlayStatus = message;
+        _gameplayOverlayStatusUntilTimestamp = Stopwatch.GetTimestamp() + (long)(GameplayOverlayStatusDuration.TotalSeconds * Stopwatch.Frequency);
+    }
+
+    private string? GetGameplayOverlayStatus()
+    {
+        if (string.IsNullOrWhiteSpace(_gameplayOverlayStatus))
+        {
+            return null;
+        }
+
+        if (Stopwatch.GetTimestamp() > _gameplayOverlayStatusUntilTimestamp)
+        {
+            _gameplayOverlayStatus = null;
+            _gameplayOverlayStatusUntilTimestamp = 0;
+            return null;
+        }
+
+        return _gameplayOverlayStatus;
     }
 
     private void RunLoop(GameplayLaunchContext context, CancellationToken cancellationToken)
@@ -552,6 +604,25 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
                 while (SDL.SDL_PollEvent(out var sdlEvent) == 1)
                 {
+                    if (!awaitingResultsAcknowledgement &&
+                        sdlEvent.type == SDL.SDL_EventType.SDL_KEYDOWN &&
+                        sdlEvent.key.keysym.sym is SDL.SDL_Keycode.SDLK_UP or SDL.SDL_Keycode.SDLK_DOWN)
+                    {
+                        if (audioPlayback is not null &&
+                            audioPlayback.TryAdjustVocalLevel(
+                                sdlEvent.key.keysym.sym == SDL.SDL_Keycode.SDLK_UP ? VocalLevelStepPercent : -VocalLevelStepPercent,
+                                out var vocalLevelPercent))
+                        {
+                            ShowGameplayOverlayStatus($"Vocals {vocalLevelPercent:0}%");
+                        }
+                        else
+                        {
+                            ShowGameplayOverlayStatus("Vocal mix unavailable");
+                        }
+
+                        continue;
+                    }
+
                     if (sdlEvent.type == SDL.SDL_EventType.SDL_QUIT ||
                         (sdlEvent.type == SDL.SDL_EventType.SDL_KEYDOWN &&
                          sdlEvent.key.keysym.sym == SDL.SDL_Keycode.SDLK_ESCAPE &&
@@ -585,6 +656,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     : isPreroll
                     ? TimeSpan.Zero
                     : audioPlayback?.Position ?? MaxZero(elapsed - countdownDuration);
+                audioPlayback?.Update();
                 var chartOffset = ResolveChartOffset(context);
                 var chartTime = mediaTime + chartOffset;
                 performanceState?.Update(chartTime);
@@ -625,6 +697,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     lastPresentedFramePts,
                     decoder?.NominalFramesPerSecond ?? 0,
                     renderFps,
+                    GetGameplayOverlayStatus(),
                     outputWidth,
                     outputHeight);
 
@@ -705,6 +778,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         double lastPresentedFramePts,
         double videoFramesPerSecond,
         double renderFramesPerSecond,
+        string? temporaryStatus,
         int outputWidth,
         int outputHeight,
         bool presentFrame = true)
@@ -762,6 +836,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         DrawPianoRoll(renderer, bodyFont, context.Song, chartTime, true, new SDL.SDL_Color { r = 255, g = 92, b = 136, a = 255 }, true, gameplayRect, VocalPart.PlayerOne, performanceState?.PlayerOne, isSoloLayout: !context.ShowPlayerTwo);
         DrawPianoRoll(renderer, bodyFont, context.Song, chartTime, false, new SDL.SDL_Color { r = 88, g = 224, b = 255, a = 255 }, context.ShowPlayerTwo, gameplayRect, VocalPart.PlayerTwo, performanceState?.PlayerTwo, isSoloLayout: false);
         DrawLyrics(renderer, titleFont, bodyFont, context, chartTime, gameplayRect);
+        DrawTemporaryStatus(renderer, bodyFont, temporaryStatus, gameplayRect);
         if (context.ShowSyncDebugOverlay)
         {
             DrawSyncDebugOverlay(renderer, bodyFont, mediaTime, chartTime, chartOffset, lastPresentedFramePts, videoFramesPerSecond, renderFramesPerSecond, gameplayRect);
@@ -1227,6 +1302,31 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         {
             DrawText(renderer, font, lines[index], overlayRect.x + padding, overlayRect.y + padding + index * lineHeight, White());
         }
+    }
+
+    private static void DrawTemporaryStatus(IntPtr renderer, IntPtr font, string? message, SDL.SDL_Rect gameplayRect)
+    {
+        if (font == IntPtr.Zero || string.IsNullOrWhiteSpace(message))
+        {
+            return;
+        }
+
+        const int horizontalPadding = 18;
+        const int verticalPadding = 12;
+        var textWidth = MeasureTextWidth(font, message);
+        var rectWidth = Math.Max(220, textWidth + horizontalPadding * 2);
+        var rectHeight = 46;
+        var rect = new SDL.SDL_Rect
+        {
+            x = gameplayRect.x + gameplayRect.w / 2 - rectWidth / 2,
+            y = gameplayRect.y + Math.Max(18, gameplayRect.h / 30),
+            w = rectWidth,
+            h = rectHeight
+        };
+
+        FillRect(renderer, rect, new SDL.SDL_Color { r = 7, g = 16, b = 24, a = 210 });
+        DrawRect(renderer, rect, new SDL.SDL_Color { r = 255, g = 212, b = 64, a = 235 });
+        DrawCenteredText(renderer, font, message, rect.x + rect.w / 2, rect.y + verticalPadding, White());
     }
 
     private static void DrawResultsOverlay(
@@ -1996,7 +2096,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             if (CurrentNote is not null && currentNoteState is not null && latestPitch.HasPitch)
             {
                 var pitchDelta = GetRegisterFlexiblePitchDelta(latestPitch.MidiPitch, CurrentNote.TargetPitch);
-                isCorrect = latestPitch.Confidence >= 0.45 && pitchDelta <= 0.75;
+                isCorrect = latestPitch.Confidence >= MinimumPitchConfidence && pitchDelta <= AcceptablePitchDeltaSemitones;
                 if (isCorrect)
                 {
                     currentNoteState.RegisterHit(chartTime, delta, pitchDelta);
@@ -2136,7 +2236,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             var accuracy = noteState.CorrectDuration.TotalMilliseconds > 0
                 ? Math.Clamp(noteState.AccuracyWeightedMilliseconds / noteState.CorrectDuration.TotalMilliseconds, 0d, 1d)
                 : 0d;
-            if (coverage < 0.08)
+            if (coverage < 0.06)
             {
                 return 0;
             }
@@ -2188,27 +2288,27 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         private static string RatePerformance(double coverage, double accuracy)
         {
             var score = coverage * (0.65d + accuracy * 0.35d);
-            if (coverage >= 0.97d && accuracy >= 0.94d)
+            if (coverage >= 0.95d && accuracy >= 0.91d)
             {
                 return "Perfect";
             }
 
-            if (score >= 0.88d)
+            if (score >= 0.82d)
             {
                 return "Awesome";
             }
 
-            if (score >= 0.74d)
+            if (score >= 0.68d)
             {
                 return "Great";
             }
 
-            if (score >= 0.56d)
+            if (score >= 0.50d)
             {
                 return "Good";
             }
 
-            if (score >= 0.34d)
+            if (score >= 0.28d)
             {
                 return "Ok";
             }
@@ -2238,7 +2338,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             }
 
             CorrectDuration += effectiveDelta;
-            var accuracyWeight = 1d - Math.Clamp(pitchDelta / 0.75d, 0d, 1d);
+            var accuracyWeight = 1d - Math.Clamp(pitchDelta / FullAccuracyPitchDeltaSemitones, 0d, 1d);
             AccuracyWeightedMilliseconds += effectiveDelta.TotalMilliseconds * accuracyWeight;
 
             if (_segments.Count > 0 && _segments[^1].IsOpen)
@@ -2489,24 +2589,48 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         private const int OutputSampleRate = 48000;
         private const int OutputChannels = 2;
         private const AVSampleFormat OutputSampleFormat = AVSampleFormat.AV_SAMPLE_FMT_S16;
+        private const double DefaultVocalLevelPercent = 100d;
 
         private readonly uint _audioDeviceId;
-        private readonly SDL.SDL_AudioSpec _obtainedSpec;
-        private readonly byte[] _pcmBytes;
+        private readonly byte[] _backingPcmBytes;
+        private readonly byte[]? _vocalsPcmBytes;
         private readonly int _bytesPerSecond;
+        private readonly int _bytesPerFrame;
+        private readonly int _queueChunkBytes;
+        private readonly int _targetQueuedBytes;
+        private readonly int _totalBytes;
+        private readonly double _outputGain;
         private readonly TimeSpan _queueChunkDuration;
         private readonly Stopwatch _playbackStopwatch = new();
+        private readonly bool _supportsVocalMixControl;
         private bool _started;
+        private int _queuedBytesTotal;
+        private double _vocalLevelPercent = DefaultVocalLevelPercent;
         private TimeSpan _lastRawPosition = TimeSpan.Zero;
         private TimeSpan _lastRawUpdateElapsed = TimeSpan.Zero;
 
-        private AudioPlaybackState(uint audioDeviceId, SDL.SDL_AudioSpec obtainedSpec, byte[] pcmBytes, int bytesPerSecond, TimeSpan queueChunkDuration)
+        private AudioPlaybackState(
+            uint audioDeviceId,
+            byte[] backingPcmBytes,
+            byte[]? vocalsPcmBytes,
+            int bytesPerSecond,
+            int bytesPerFrame,
+            int queueChunkBytes,
+            int targetQueuedBytes,
+            TimeSpan queueChunkDuration,
+            double outputGain)
         {
             _audioDeviceId = audioDeviceId;
-            _obtainedSpec = obtainedSpec;
-            _pcmBytes = pcmBytes;
+            _backingPcmBytes = backingPcmBytes;
+            _vocalsPcmBytes = vocalsPcmBytes;
             _bytesPerSecond = bytesPerSecond;
+            _bytesPerFrame = bytesPerFrame;
+            _queueChunkBytes = queueChunkBytes;
+            _targetQueuedBytes = targetQueuedBytes;
+            _totalBytes = Math.Max(backingPcmBytes.Length, vocalsPcmBytes?.Length ?? 0);
             _queueChunkDuration = queueChunkDuration;
+            _outputGain = outputGain;
+            _supportsVocalMixControl = vocalsPcmBytes is not null;
         }
 
         public TimeSpan Position
@@ -2518,8 +2642,9 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     return TimeSpan.Zero;
                 }
 
+                Update();
                 var queuedBytes = (long)SDL.SDL_GetQueuedAudioSize(_audioDeviceId);
-                var playedBytes = Math.Clamp(_pcmBytes.Length - queuedBytes, 0, _pcmBytes.Length);
+                var playedBytes = Math.Clamp(_queuedBytesTotal - queuedBytes, 0, _totalBytes);
                 var rawPosition = TimeSpan.FromSeconds((double)playedBytes / _bytesPerSecond);
                 var playbackElapsed = _playbackStopwatch.Elapsed;
                 if (rawPosition > _lastRawPosition)
@@ -2535,12 +2660,12 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 }
 
                 var smoothedPosition = _lastRawPosition + (interpolation > _queueChunkDuration ? _queueChunkDuration : interpolation);
-                var totalDuration = TimeSpan.FromSeconds((double)_pcmBytes.Length / _bytesPerSecond);
+                var totalDuration = TimeSpan.FromSeconds((double)_totalBytes / _bytesPerSecond);
                 return smoothedPosition > totalDuration ? totalDuration : smoothedPosition;
             }
         }
 
-        public bool IsFinished => _started && _audioDeviceId != 0 && SDL.SDL_GetQueuedAudioSize(_audioDeviceId) == 0;
+        public bool IsFinished => _started && _audioDeviceId != 0 && _queuedBytesTotal >= _totalBytes && SDL.SDL_GetQueuedAudioSize(_audioDeviceId) == 0;
 
         public static AudioPlaybackState? TryCreate(Song song, double playbackVolumePercent)
         {
@@ -2563,14 +2688,23 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
             EnsureAudioSubsystem();
 
-            var pcmBytes = DecodeAudioToPcm(separationResult.AudioPath, song.Title);
-            if (pcmBytes.Length == 0)
+            var backingPcmBytes = DecodeAudioToPcm(separationResult.AudioPath, song.Title);
+            if (backingPcmBytes.Length == 0)
             {
                 DiagnosticConsole.Warn($"Decoded zero PCM bytes for '{song.Title}'.");
                 return null;
             }
 
-            pcmBytes = ApplyOutputGain(pcmBytes, playbackVolumePercent);
+            byte[]? vocalsPcmBytes = null;
+            if (separationResult.HasAdjustableVocals && File.Exists(separationResult.VocalsPath))
+            {
+                vocalsPcmBytes = DecodeAudioToPcm(separationResult.VocalsPath!, $"{song.Title} vocals");
+                if (vocalsPcmBytes.Length == 0)
+                {
+                    DiagnosticConsole.Warn($"Decoded zero PCM bytes for vocals on '{song.Title}'. Falling back to accompaniment only.");
+                    vocalsPcmBytes = null;
+                }
+            }
 
             var desired = new SDL.SDL_AudioSpec
             {
@@ -2589,21 +2723,28 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 return null;
             }
 
-            var queueResult = SDL.SDL_QueueAudio(audioDeviceId, pcmBytes, (uint)pcmBytes.Length);
-            if (queueResult != 0)
-            {
-                DiagnosticConsole.Warn("SDL_QueueAudio failed for gameplay audio: " + SDL.SDL_GetError());
-                SDL.SDL_CloseAudioDevice(audioDeviceId);
-                return null;
-            }
-
             SDL.SDL_PauseAudioDevice(audioDeviceId, 1);
             var bytesPerSecond = obtained.freq * obtained.channels * BytesPerSample(obtained.format);
+            var bytesPerFrame = Math.Max(1, obtained.channels * BytesPerSample(obtained.format));
             var queueChunkDuration = obtained.freq > 0 && obtained.samples > 0
                 ? TimeSpan.FromSeconds(obtained.samples / (double)obtained.freq)
                 : TimeSpan.FromMilliseconds(20);
-            DiagnosticConsole.Info($"Prepared SDL gameplay audio for '{song.Title}' using {separationResult.Mode}. bytes={pcmBytes.Length}, freq={obtained.freq}, channels={obtained.channels}, format=0x{obtained.format:X}, bytesPerSecond={bytesPerSecond}, volume={playbackVolumePercent:0}%.");
-            return new AudioPlaybackState(audioDeviceId, obtained, pcmBytes, bytesPerSecond, queueChunkDuration);
+            var queueChunkBytes = AlignDown(Math.Max(bytesPerFrame, obtained.samples * bytesPerFrame), bytesPerFrame);
+            var targetQueuedBytes = Math.Max(queueChunkBytes * 2, bytesPerFrame * 512);
+            var outputGain = Math.Clamp(playbackVolumePercent / 100d, 0d, 2d);
+            var playbackState = new AudioPlaybackState(
+                audioDeviceId,
+                backingPcmBytes,
+                vocalsPcmBytes,
+                bytesPerSecond,
+                bytesPerFrame,
+                queueChunkBytes,
+                targetQueuedBytes,
+                queueChunkDuration,
+                outputGain);
+            playbackState.Update();
+            DiagnosticConsole.Info($"Prepared SDL gameplay audio for '{song.Title}' using {separationResult.Mode}. backingBytes={backingPcmBytes.Length}, vocalsBytes={vocalsPcmBytes?.Length ?? 0}, freq={obtained.freq}, channels={obtained.channels}, format=0x{obtained.format:X}, bytesPerSecond={bytesPerSecond}, volume={playbackVolumePercent:0}%, vocalControl={playbackState._supportsVocalMixControl}.");
+            return playbackState;
         }
 
         public void Start()
@@ -2613,6 +2754,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 return;
             }
 
+            Update();
             SDL.SDL_PauseAudioDevice(_audioDeviceId, 0);
             _started = true;
             _playbackStopwatch.Restart();
@@ -2632,6 +2774,51 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             SDL.SDL_CloseAudioDevice(_audioDeviceId);
         }
 
+        public void Update()
+        {
+            if (_audioDeviceId == 0 || _totalBytes <= 0)
+            {
+                return;
+            }
+
+            while (_queuedBytesTotal < _totalBytes && SDL.SDL_GetQueuedAudioSize(_audioDeviceId) < _targetQueuedBytes)
+            {
+                var remainingBytes = _totalBytes - _queuedBytesTotal;
+                var chunkLength = AlignDown(Math.Min(_queueChunkBytes, remainingBytes), _bytesPerFrame);
+                if (chunkLength <= 0)
+                {
+                    break;
+                }
+
+                var chunk = MixChunk(_queuedBytesTotal, chunkLength);
+                if (chunk.Length == 0)
+                {
+                    break;
+                }
+
+                if (SDL.SDL_QueueAudio(_audioDeviceId, chunk, (uint)chunk.Length) != 0)
+                {
+                    DiagnosticConsole.Warn("SDL_QueueAudio failed for gameplay audio: " + SDL.SDL_GetError());
+                    break;
+                }
+
+                _queuedBytesTotal += chunk.Length;
+            }
+        }
+
+        public bool TryAdjustVocalLevel(double deltaPercent, out double vocalLevelPercent)
+        {
+            if (!_supportsVocalMixControl)
+            {
+                vocalLevelPercent = DefaultVocalLevelPercent;
+                return false;
+            }
+
+            _vocalLevelPercent = Math.Clamp(_vocalLevelPercent + deltaPercent, 0d, 100d);
+            vocalLevelPercent = _vocalLevelPercent;
+            return true;
+        }
+
         private static void EnsureAudioSubsystem()
         {
             if (SDL.SDL_WasInit(SDL.SDL_INIT_AUDIO) != 0)
@@ -2643,6 +2830,36 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             {
                 throw new InvalidOperationException("SDL_InitSubSystem(SDL_INIT_AUDIO) failed: " + SDL.SDL_GetError());
             }
+        }
+
+        private byte[] MixChunk(int offset, int length)
+        {
+            var chunk = new byte[length];
+            var vocalGain = _supportsVocalMixControl ? Math.Clamp(_vocalLevelPercent / 100d, 0d, 1d) : 0d;
+
+            for (var index = 0; index <= length - 2; index += 2)
+            {
+                var backingSample = ReadSample(_backingPcmBytes, offset + index);
+                double mixedSample = backingSample;
+                if (_vocalsPcmBytes is not null)
+                {
+                    mixedSample += ReadSample(_vocalsPcmBytes, offset + index) * vocalGain;
+                }
+
+                var scaled = ScaleAndClampSample(mixedSample * _outputGain);
+                var bytes = BitConverter.GetBytes(scaled);
+                chunk[index] = bytes[0];
+                chunk[index + 1] = bytes[1];
+            }
+
+            return chunk;
+        }
+
+        private static short ReadSample(byte[] pcmBytes, int index)
+        {
+            return index >= 0 && index <= pcmBytes.Length - 2
+                ? BitConverter.ToInt16(pcmBytes, index)
+                : (short)0;
         }
 
         private static byte[] DecodeAudioToPcm(string audioPath, string songTitle)
@@ -2882,25 +3099,19 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             };
         }
 
-        private static byte[] ApplyOutputGain(byte[] pcmBytes, double playbackVolumePercent)
+        private static short ScaleAndClampSample(double sample)
         {
-            var gain = Math.Clamp(playbackVolumePercent / 100d, 0d, 2d);
-            if (Math.Abs(gain - 1d) < 0.001d)
+            return (short)Math.Clamp((int)Math.Round(sample), short.MinValue, short.MaxValue);
+        }
+
+        private static int AlignDown(int value, int alignment)
+        {
+            if (alignment <= 1)
             {
-                return pcmBytes;
+                return value;
             }
 
-            var adjusted = new byte[pcmBytes.Length];
-            for (var index = 0; index <= pcmBytes.Length - 2; index += 2)
-            {
-                var sample = BitConverter.ToInt16(pcmBytes, index);
-                var scaled = Math.Clamp((int)Math.Round(sample * gain), short.MinValue, short.MaxValue);
-                var bytes = BitConverter.GetBytes((short)scaled);
-                adjusted[index] = bytes[0];
-                adjusted[index + 1] = bytes[1];
-            }
-
-            return adjusted;
+            return value - value % alignment;
         }
 
     }

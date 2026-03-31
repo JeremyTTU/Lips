@@ -9,6 +9,7 @@ public enum AppScreen
     SongBrowse,
     Gameplay,
     Settings,
+    Calibration,
     DemucsBatch,
     Jukebox,
     About

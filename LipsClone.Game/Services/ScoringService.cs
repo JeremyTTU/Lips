@@ -6,7 +6,7 @@ public sealed class ScoringService
 {
     public NoteJudgement Judge(PitchWindow pitchWindow, SingingSample sample, int currentStreak)
     {
-        if (!sample.IsVocalizing || sample.Confidence < 0.45)
+        if (!sample.IsVocalizing || sample.Confidence < 0.40)
         {
             return new NoteJudgement(pitchWindow, sample, NoteRating.Miss, 0, int.MaxValue);
         }
@@ -30,7 +30,7 @@ public sealed class ScoringService
             return NoteRating.Good;
         }
 
-        if (pitchDelta <= 2)
+        if (pitchDelta <= 3)
         {
             return NoteRating.Ok;
         }

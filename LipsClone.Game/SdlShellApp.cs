@@ -15,7 +15,7 @@ public sealed class SdlShellApp : IDisposable
     private const double TargetFramesPerSecond = 120d;
     private const int CompositionBufferCount = 3;
     private const int MainMenuItemCount = 5;
-    private const int SettingsRowCount = 14;
+    private const int SettingsRowCount = 15;
 
     private readonly NavigationService _navigationService;
     private readonly SettingsService _settingsService;
@@ -74,6 +74,7 @@ public sealed class SdlShellApp : IDisposable
     private readonly Dictionary<TextCacheKey, CachedTextTexture> _textTextureCache = new();
     private MicrophoneLevelMonitor? _playerOneMicMonitor;
     private MicrophoneLevelMonitor? _playerTwoMicMonitor;
+    private ChartCalibrationSession? _chartCalibrationSession;
     private SongSortMode _songBrowseSortMode = SongSortMode.Title;
     private SongSortMode _jukeboxSortMode = SongSortMode.Title;
     private SongTypeFilter _songBrowseTypeFilter = SongTypeFilter.All;
@@ -162,6 +163,7 @@ public sealed class SdlShellApp : IDisposable
         _demucsCancellation?.Dispose();
         _playerOneMicMonitor?.Dispose();
         _playerTwoMicMonitor?.Dispose();
+        _chartCalibrationSession?.Dispose();
         ClearTextTextureCache();
         DestroyCoverTextures();
 
@@ -292,6 +294,29 @@ public sealed class SdlShellApp : IDisposable
             return;
         }
 
+        if (_navigationService.CurrentScreen == AppScreen.Gameplay &&
+            !_gameplayRunner.IsAwaitingResultsAcknowledgement &&
+            key is SDL.SDL_Keycode.SDLK_UP or SDL.SDL_Keycode.SDLK_DOWN)
+        {
+            _gameplayRunner.TryAdjustEmbeddedVocalLevel(key == SDL.SDL_Keycode.SDLK_UP ? 1 : -1);
+            return;
+        }
+
+        if (_navigationService.CurrentScreen == AppScreen.Calibration)
+        {
+            if (!isRepeat && key == SDL.SDL_Keycode.SDLK_SPACE)
+            {
+                RecordChartCalibrationTap();
+                return;
+            }
+
+            if (!isRepeat && key == SDL.SDL_Keycode.SDLK_r)
+            {
+                RestartChartCalibration();
+                return;
+            }
+        }
+
         switch (key)
         {
             case SDL.SDL_Keycode.SDLK_ESCAPE:
@@ -347,6 +372,11 @@ public sealed class SdlShellApp : IDisposable
         {
             _playerOneMicMonitor?.Update();
             _playerTwoMicMonitor?.Update();
+        }
+
+        if (!_isLoading && _navigationService.CurrentScreen == AppScreen.Calibration)
+        {
+            _chartCalibrationSession?.Update();
         }
 
         if (!_isLoading)
@@ -435,6 +465,9 @@ public sealed class SdlShellApp : IDisposable
                     break;
                 case AppScreen.Settings:
                     RenderSettings(width, height);
+                    break;
+                case AppScreen.Calibration:
+                    RenderCalibration(width, height);
                     break;
                 case AppScreen.DemucsBatch:
                     RenderDemucsBatch(width, height);
@@ -597,7 +630,63 @@ public sealed class SdlShellApp : IDisposable
         FillRect(panel, new SDL.SDL_Color { r = 10, g = 20, b = 28, a = 168 });
         DrawRect(panel, AccentGold());
         DrawSettingsRows(panel);
-        DrawCenteredText(_smallFont, "Use Left/Right to adjust values. Enter activates actions like Reload Songs or Run Demucs.", width / 2, height - 130, SoftBlue());
+        DrawCenteredText(_smallFont, "Use Left/Right to adjust values. Enter activates actions like Chart Calibration, Reload Songs, or Run Demucs.", width / 2, height - 130, SoftBlue());
+    }
+
+    private void RenderCalibration(int width, int height)
+    {
+        DrawHeader("Chart Calibration", "Tap Space right on the beep until the recommended delay feels stable.");
+
+        var panel = new SDL.SDL_Rect { x = 12, y = 122, w = width - 24, h = height - 190 };
+        FillRect(panel, new SDL.SDL_Color { r = 10, g = 20, b = 28, a = 168 });
+        DrawRect(panel, AccentGold());
+
+        if (_chartCalibrationSession is null)
+        {
+            DrawCenteredText(_bodyFont, "Calibration audio could not start.", width / 2, height / 2 - 20, White());
+            DrawCenteredText(_smallFont, "Press Esc to return to Settings.", width / 2, height / 2 + 28, SoftBlue());
+            return;
+        }
+
+        var pulseStrength = _chartCalibrationSession.PulseStrength;
+        var pulsePanel = new SDL.SDL_Rect
+        {
+            x = panel.x + panel.w / 2 - 210,
+            y = panel.y + 78,
+            w = 420,
+            h = 180
+        };
+        var pulseColor = new SDL.SDL_Color
+        {
+            r = (byte)(74 + 110 * pulseStrength),
+            g = (byte)(36 + 90 * pulseStrength),
+            b = (byte)(44 + 35 * pulseStrength),
+            a = 235
+        };
+        FillRect(pulsePanel, pulseColor);
+        DrawRect(pulsePanel, AccentGold());
+        DrawCenteredText(_bodyFont, "SPACE", width / 2, pulsePanel.y + 48, White());
+        DrawCenteredText(_smallFont, "Tap as the panel flashes and the beep hits.", width / 2, pulsePanel.y + 104, White());
+
+        var summaryY = pulsePanel.y + pulsePanel.h + 34;
+        var averageTapOffset = _chartCalibrationSession.AverageTapOffsetMilliseconds;
+        var recommendedOffset = _chartCalibrationSession.RecommendedChartOffsetMilliseconds;
+        DrawCenteredText(_bodyFont, $"Current Chart Delay: {_settingsService.ChartOffsetMilliseconds:+0;-0;0} ms", width / 2, summaryY, White());
+        DrawCenteredText(_bodyFont, $"Captured Taps: {_chartCalibrationSession.SampleCount}", width / 2, summaryY + 40, AccentGold());
+        DrawCenteredText(_smallFont, $"Average Tap Offset: {FormatSignedMilliseconds(averageTapOffset)}", width / 2, summaryY + 80, SoftBlue());
+        DrawCenteredText(_smallFont, $"Recommended Chart Delay: {FormatSignedMilliseconds(recommendedOffset)}", width / 2, summaryY + 112, recommendedOffset is null ? White() : AccentRed());
+        DrawCenteredText(_smallFont, $"Next beep in {Math.Max(0, (int)Math.Round(_chartCalibrationSession.TimeToNextBeat.TotalMilliseconds))} ms", width / 2, summaryY + 144, White());
+
+        var recentTaps = _chartCalibrationSession.TapOffsetsMilliseconds.TakeLast(6).Select(static sample => $"{sample:+0;-0;0}").ToArray();
+        if (recentTaps.Length > 0)
+        {
+            DrawCenteredText(_smallFont, $"Recent taps: {string.Join("  ", recentTaps)}", width / 2, summaryY + 184, SoftBlue());
+        }
+
+        var footerText = recommendedOffset is null
+            ? "Keep tapping. Need at least 6 clean hits before Enter can apply the recommendation."
+            : "Enter applies the recommendation. R restarts the calibration. Esc returns to Settings.";
+        DrawCenteredText(_smallFont, footerText, width / 2, height - 130, SoftBlue());
     }
 
     private void RenderDemucsBatch(int width, int height)
@@ -690,6 +779,9 @@ public sealed class SdlShellApp : IDisposable
                 break;
             case AppScreen.SongBrowse:
                 _navigationService.Navigate(AppScreen.PlayerSetup);
+                break;
+            case AppScreen.Calibration:
+                _navigationService.Navigate(AppScreen.Settings);
                 break;
             case AppScreen.Settings:
             case AppScreen.DemucsBatch:
@@ -826,6 +918,9 @@ public sealed class SdlShellApp : IDisposable
                 break;
             case AppScreen.Settings:
                 ActivateSettingsRow();
+                break;
+            case AppScreen.Calibration:
+                ApplyChartCalibrationResult();
                 break;
             case AppScreen.About:
                 _navigationService.Navigate(AppScreen.MainMenu);
@@ -1133,12 +1228,15 @@ public sealed class SdlShellApp : IDisposable
                 _settingsService.UpdateVSync(!_settingsService.IsVSyncEnabled);
                 break;
             case 11:
-                BeginLoadingSongs("Reloading songs", AppScreen.Settings, reload: true);
+                BeginChartCalibration();
                 break;
             case 12:
-                BeginDemucsBatch();
+                BeginLoadingSongs("Reloading songs", AppScreen.Settings, reload: true);
                 break;
             case 13:
+                BeginDemucsBatch();
+                break;
+            case 14:
                 _navigationService.Navigate(AppScreen.MainMenu);
                 break;
         }
@@ -1217,6 +1315,9 @@ public sealed class SdlShellApp : IDisposable
             case AppScreen.Settings:
                 RefreshSettingsMicrophoneMonitors();
                 break;
+            case AppScreen.Calibration:
+                _statusMessage = "Tap Space on each beep. Enter applies the recommendation when enough samples are captured.";
+                break;
             case AppScreen.MainMenu:
                 _jukeboxService.StopPlayback();
                 _jukeboxService.StopPreview();
@@ -1229,6 +1330,11 @@ public sealed class SdlShellApp : IDisposable
         if (screen is not AppScreen.Settings)
         {
             StopSettingsMicrophoneMonitors();
+        }
+
+        if (screen is not AppScreen.Calibration)
+        {
+            StopChartCalibration();
         }
     }
 
@@ -1268,6 +1374,68 @@ public sealed class SdlShellApp : IDisposable
                 DiagnosticConsole.Error("Song loading failed.", exception);
             }
         });
+    }
+
+    private void BeginChartCalibration()
+    {
+        StopChartCalibration();
+        _chartCalibrationSession = ChartCalibrationSession.TryCreate();
+        if (_chartCalibrationSession is null)
+        {
+            _statusMessage = "Chart calibration could not start because the audio device was unavailable.";
+            return;
+        }
+
+        _navigationService.Navigate(AppScreen.Calibration);
+        _statusMessage = "Chart calibration started. Tap Space right on the beep.";
+    }
+
+    private void StopChartCalibration()
+    {
+        _chartCalibrationSession?.Dispose();
+        _chartCalibrationSession = null;
+    }
+
+    private void RestartChartCalibration()
+    {
+        if (_chartCalibrationSession is null)
+        {
+            return;
+        }
+
+        _chartCalibrationSession.Reset();
+        _statusMessage = "Chart calibration restarted.";
+    }
+
+    private void RecordChartCalibrationTap()
+    {
+        if (_chartCalibrationSession is null)
+        {
+            return;
+        }
+
+        if (!_chartCalibrationSession.TryRegisterTap(out var tapOffsetMilliseconds))
+        {
+            return;
+        }
+
+        var recommendedOffset = _chartCalibrationSession.RecommendedChartOffsetMilliseconds;
+        _statusMessage = recommendedOffset is null
+            ? $"Captured tap at {tapOffsetMilliseconds:+0;-0;0} ms. Need a few more samples."
+            : $"Captured tap at {tapOffsetMilliseconds:+0;-0;0} ms. Recommended chart delay: {recommendedOffset:+0;-0;0} ms.";
+    }
+
+    private void ApplyChartCalibrationResult()
+    {
+        if (_chartCalibrationSession?.RecommendedChartOffsetMilliseconds is not double recommendedOffset)
+        {
+            _statusMessage = "Keep tapping until calibration has enough clean samples to recommend a chart delay.";
+            return;
+        }
+
+        _settingsService.UpdateChartOffsetMilliseconds(recommendedOffset);
+        _statusMessage = $"Chart delay set to {recommendedOffset:+0;-0;0} ms from calibration.";
+        _navigationService.Navigate(AppScreen.Settings);
     }
 
     private void BeginDemucsBatch()
@@ -1706,6 +1874,7 @@ public sealed class SdlShellApp : IDisposable
             case 11:
             case 12:
             case 13:
+            case 14:
                 ActivateSelection();
                 break;
             case 3:
@@ -1718,7 +1887,7 @@ public sealed class SdlShellApp : IDisposable
                 SetVolumeFromMouse(rowRect, x, isMicrophone: true);
                 break;
             case 10:
-                _settingsService.UpdateChartOffsetMilliseconds((int)Math.Round(((x - rowRect.x) / (double)Math.Max(1, rowRect.w) * 400d) - 200d));
+                _settingsService.UpdateChartOffsetMilliseconds((int)Math.Round(((x - rowRect.x) / (double)Math.Max(1, rowRect.w) * 2000d) - 1000d));
                 break;
         }
     }
@@ -2002,6 +2171,13 @@ public sealed class SdlShellApp : IDisposable
         return string.IsNullOrWhiteSpace(value) ? fallback : value;
     }
 
+    private static string FormatSignedMilliseconds(double? value)
+    {
+        return value is double milliseconds
+            ? $"{milliseconds:+0;-0;0} ms"
+            : "Collecting samples";
+    }
+
     private static double ClampVolume(double value) => Math.Clamp(value, 0, 100);
 
     private static double ClampMicrophoneVolume(double value) => Math.Clamp(value, 0, 200);
@@ -2099,13 +2275,15 @@ public sealed class SdlShellApp : IDisposable
         y += rowHeight + rowGap;
         DrawMicrophoneGainRow(x, y, rowWidth, rowHeight, 9, "Player 2 Mic Volume", _settingsService.PlayerTwoMicrophoneVolume, SoftBlue(), _playerTwoMicMonitor?.LevelPercent ?? 0d);
         y += rowHeight + rowGap;
-        DrawSettingValueRow(x, y, rowWidth, rowHeight, 10, "Chart Sync", $"{_settingsService.ChartOffsetMilliseconds:+0;-0;0} ms");
+        DrawSettingValueRow(x, y, rowWidth, rowHeight, 10, "Chart Delay", $"{_settingsService.ChartOffsetMilliseconds:+0;-0;0} ms");
         y += rowHeight + rowGap;
-        DrawActionRow(x, y, rowWidth, rowHeight, 11, "Reload Songs", "Refresh the in-memory library from disk.");
+        DrawActionRow(x, y, rowWidth, rowHeight, 11, "Calibrate Chart Delay", "Play beeps and tap Space to measure the recommended timing offset.");
         y += rowHeight + rowGap;
-        DrawActionRow(x, y, rowWidth, rowHeight, 12, "Run Demucs Against Songs", $"{_demucsBatchService.CountPendingSongs(_songMemoryStore.CurrentLibrary.Songs)} song(s) still need stems.");
+        DrawActionRow(x, y, rowWidth, rowHeight, 12, "Reload Songs", "Refresh the in-memory library from disk.");
         y += rowHeight + rowGap;
-        DrawActionRow(x, y, rowWidth, rowHeight, 13, "Back", "Return to the main menu.");
+        DrawActionRow(x, y, rowWidth, rowHeight, 13, "Run Demucs Against Songs", $"{_demucsBatchService.CountPendingSongs(_songMemoryStore.CurrentLibrary.Songs)} song(s) still need stems.");
+        y += rowHeight + rowGap;
+        DrawActionRow(x, y, rowWidth, rowHeight, 14, "Back", "Return to the main menu.");
     }
 
     private void DrawHeader(string title, string subtitle)

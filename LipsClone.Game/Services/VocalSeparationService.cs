@@ -15,7 +15,14 @@ public sealed class VocalSeparationService
         var demucsTrack = DemucsBatchService.FindSeparatedPlaybackTrack(song);
         if (!string.IsNullOrWhiteSpace(demucsTrack))
         {
-            DiagnosticConsole.Info($"Using Demucs accompaniment track '{demucsTrack}'.");
+            var vocalsTrack = DemucsBatchService.FindSeparatedVocalsTrack(song);
+            if (!string.IsNullOrWhiteSpace(vocalsTrack))
+            {
+                DiagnosticConsole.Info($"Using separated accompaniment '{demucsTrack}' with vocals stem '{vocalsTrack}'.");
+                return new VocalSeparationResult(demucsTrack, VocalSeparationMode.ExternalAccompaniment, vocalsTrack);
+            }
+
+            DiagnosticConsole.Info($"Using separated accompaniment track '{demucsTrack}'.");
             return new VocalSeparationResult(demucsTrack, VocalSeparationMode.ExternalAccompaniment);
         }
 
