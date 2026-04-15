@@ -152,10 +152,22 @@ public sealed class UltraStarSongParser
         var durationBeat = int.Parse(parts[2], CultureInfo.InvariantCulture);
         var pitch = int.Parse(parts[3], CultureInfo.InvariantCulture);
         var lyric = parts[4];
+        var noteType = ParseNoteType(parts[0][0]);
 
         var startTime = gap + ConvertBeatToTimeSpan(startBeat, bpm);
         var duration = ConvertBeatToTimeSpan(durationBeat, bpm);
-        return new PitchWindow(startTime, duration, pitch, lyric, false, part);
+        return new PitchWindow(startTime, duration, pitch, lyric, false, part, noteType);
+    }
+
+    private static UltraStarNoteType ParseNoteType(char noteMarker)
+    {
+        return noteMarker switch
+        {
+            '*' => UltraStarNoteType.Golden,
+            'F' => UltraStarNoteType.Freestyle,
+            'R' => UltraStarNoteType.Rap,
+            _ => UltraStarNoteType.Normal
+        };
     }
 
     private static TimeSpan ConvertBeatToTimeSpan(int beat, double bpm)

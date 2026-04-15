@@ -41,7 +41,7 @@ public sealed class ChartCalibrationSession : IDisposable
 
     public double? RecommendedChartOffsetMilliseconds => _tapOffsetsMilliseconds.Count < MinimumSampleCount
         ? null
-        : Math.Clamp(-_tapOffsetsMilliseconds.Average(), -1000d, 1000d);
+        : Math.Clamp(_tapOffsetsMilliseconds.Average(), -1000d, 1000d);
 
     public int BeatIndex => Math.Max(0, (int)Math.Floor(_stopwatch.Elapsed.TotalMilliseconds / BeatInterval.TotalMilliseconds));
 

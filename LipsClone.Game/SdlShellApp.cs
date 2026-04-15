@@ -100,7 +100,7 @@ public sealed class SdlShellApp : IDisposable
 
     public SdlShellApp()
     {
-        _assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets", "Songs");
+        _assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets");
         _coverCacheRoot = Path.Combine(AppContext.BaseDirectory, "Cache", "Covers");
         _navigationService = new NavigationService();
         _settingsService = new SettingsService();
@@ -1191,6 +1191,7 @@ public sealed class SdlShellApp : IDisposable
             VoicesVolume = _settingsService.VoicesVolume,
             PlaybackVolume = _settingsService.PlaybackVolume,
             ChartOffset = TimeSpan.FromMilliseconds(_settingsService.ChartOffsetMilliseconds),
+            ChartOffsetProvider = () => TimeSpan.FromMilliseconds(_settingsService.ChartOffsetMilliseconds),
             ShowSyncDebugOverlay = true
         });
         _navigationService.Navigate(AppScreen.Gameplay);

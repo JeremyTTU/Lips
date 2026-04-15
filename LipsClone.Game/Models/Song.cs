@@ -18,6 +18,10 @@ public sealed class Song
         Bpm = bpm > 0 ? bpm : 120d;
         Gap = gap ?? TimeSpan.Zero;
         VideoGap = videoGap ?? TimeSpan.Zero;
+        var pitchedWindows = PitchWindows.Where(window => !window.IsRap).ToArray();
+        var windowsForPitchRange = pitchedWindows.Length > 0 ? pitchedWindows : PitchWindows;
+        MinPitch = windowsForPitchRange.Count == 0 ? 0 : windowsForPitchRange.Min(window => window.TargetPitch);
+        MaxPitch = windowsForPitchRange.Count == 0 ? 0 : windowsForPitchRange.Max(window => window.TargetPitch);
     }
 
     public string Title { get; }
@@ -33,6 +37,10 @@ public sealed class Song
     public TimeSpan Gap { get; }
 
     public TimeSpan VideoGap { get; }
+
+    public int MinPitch { get; }
+
+    public int MaxPitch { get; }
 
     public bool IsDuet => PitchWindows.Any(window => window.Part == VocalPart.PlayerTwo);
 

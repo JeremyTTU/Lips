@@ -35,8 +35,8 @@ public sealed class NoteLanePreview : Control
         }
 
         var windows = Song.PitchWindows;
-        var minPitch = windows.Min(static note => note.TargetPitch) - 1;
-        var maxPitch = windows.Max(static note => note.TargetPitch) + 1;
+        var minPitch = Song.MinPitch;
+        var maxPitch = Song.MaxPitch;
         var pitchRange = Math.Max(1, maxPitch - minPitch);
         var duration = Math.Max(1d, Song.Duration.TotalSeconds);
 
@@ -44,12 +44,41 @@ public sealed class NoteLanePreview : Control
         {
             var x = (note.StartTime.TotalSeconds / duration) * bounds.Width;
             var width = Math.Max(18, (note.Duration.TotalSeconds / duration) * bounds.Width);
-            var relativePitch = (note.TargetPitch - minPitch) / (double)pitchRange;
-            var y = bounds.Height - (relativePitch * (bounds.Height - 28)) - 24;
+            var y = note.IsRap
+                ? GetRapNoteY(bounds.Height, 18)
+                : bounds.Height - (((note.TargetPitch - minPitch) / (double)pitchRange) * (bounds.Height - 28)) - 24;
+            if (note.IsRap)
+            {
+                DrawMicrophoneMarker(context, x, y, width, 18, Color.Parse("#FF6B2C"), Color.Parse("#FFD1BF"));
+                continue;
+            }
+
             var rect = new Rect(x, y, width, 18);
 
             context.FillRectangle(new SolidColorBrush(Color.Parse("#FF6B2C")), rect, 7);
             context.DrawRectangle(new Pen(new SolidColorBrush(Color.Parse("#FFD1BF")), 1), rect, 7);
         }
+    }
+
+    private static void DrawMicrophoneMarker(DrawingContext context, double noteX, double noteY, double noteWidth, double noteHeight, Color fillColor, Color strokeColor)
+    {
+        var markerSize = Math.Max(10, Math.Min(16, noteHeight));
+        var centerX = noteX + Math.Min(noteWidth / 2d, markerSize * 0.7);
+        var headRect = new Rect(centerX - markerSize * 0.28, noteY + 1, markerSize * 0.56, markerSize * 0.72);
+        var brush = new SolidColorBrush(fillColor);
+        var pen = new Pen(new SolidColorBrush(strokeColor), 1);
+
+        context.FillRectangle(brush, headRect, markerSize * 0.28);
+        context.DrawRectangle(pen, headRect, markerSize * 0.28);
+
+        var stemTop = noteY + markerSize * 0.72;
+        var stemBottom = noteY + markerSize + 1;
+        context.DrawLine(pen, new Point(centerX, stemTop), new Point(centerX, stemBottom));
+        context.DrawLine(pen, new Point(centerX - markerSize * 0.22, stemBottom), new Point(centerX + markerSize * 0.22, stemBottom));
+    }
+
+    private static double GetRapNoteY(double laneHeight, double noteHeight)
+    {
+        return (laneHeight - noteHeight) / 2d;
     }
 }

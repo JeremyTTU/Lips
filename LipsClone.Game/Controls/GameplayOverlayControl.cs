@@ -111,8 +111,8 @@ public sealed class GameplayOverlayControl : Control
         }
 
         var notes = song.PitchWindows;
-        var minPitch = notes.Min(static note => note.TargetPitch) - 2;
-        var maxPitch = notes.Max(static note => note.TargetPitch) + 2;
+        var minPitch = song.MinPitch;
+        var maxPitch = song.MaxPitch;
         var pitchRange = Math.Max(1, maxPitch - minPitch);
         const double pixelsPerSecond = 170;
         var centerX = laneRect.Left + laneRect.Width * 0.35;
@@ -128,8 +128,16 @@ public sealed class GameplayOverlayControl : Control
                 continue;
             }
 
-            var relativePitch = (note.TargetPitch - minPitch) / (double)pitchRange;
-            var noteY = laneRect.Bottom - 22 - relativePitch * (laneRect.Height - 30);
+            var noteY = note.IsRap
+                ? GetRapNoteY(laneRect)
+                : laneRect.Bottom - 22 - (((note.TargetPitch - minPitch) / (double)pitchRange) * (laneRect.Height - 30));
+            if (note.IsRap)
+            {
+                DrawMicrophoneMarker(context, noteX, noteY, noteWidth, 16, accent, Colors.White);
+                DrawAttachedLyric(context, NormalizeLyric(note.Lyric), noteX + noteWidth / 2, noteY + 18, Colors.White);
+                continue;
+            }
+
             var rect = new Rect(noteX, noteY, noteWidth, 16);
             context.FillRectangle(accentBrush, rect, 7);
             context.DrawRectangle(new Pen(new SolidColorBrush(Colors.White), 1.4), rect, 7);
@@ -210,5 +218,43 @@ public sealed class GameplayOverlayControl : Control
         {
             TextAlignment = alignment
         };
+    }
+
+    private static string NormalizeLyric(string lyric)
+    {
+        return lyric.Replace("~", string.Empty).Trim();
+    }
+
+    private static void DrawAttachedLyric(DrawingContext context, string lyric, double centerX, double y, Color color)
+    {
+        if (string.IsNullOrWhiteSpace(lyric))
+        {
+            return;
+        }
+
+        DrawText(context, lyric, 16, FontWeight.Bold, new SolidColorBrush(color), new Point(centerX, y), TextAlignment.Center);
+    }
+
+    private static void DrawMicrophoneMarker(DrawingContext context, double noteX, double noteY, double noteWidth, double noteHeight, Color fillColor, Color strokeColor)
+    {
+        var markerSize = Math.Max(12, Math.Min(18, noteHeight + 4));
+        var centerX = noteX + Math.Min(noteWidth / 2d, markerSize * 0.75);
+        var headRect = new Rect(centerX - markerSize * 0.28, noteY - 1, markerSize * 0.56, markerSize * 0.72);
+        var brush = new SolidColorBrush(fillColor);
+        var pen = new Pen(new SolidColorBrush(strokeColor), 1.2);
+
+        context.FillRectangle(brush, headRect, markerSize * 0.28);
+        context.DrawRectangle(pen, headRect, markerSize * 0.28);
+
+        var stemTop = noteY + markerSize * 0.66;
+        var stemBottom = noteY + markerSize + 2;
+        context.DrawLine(pen, new Point(centerX, stemTop), new Point(centerX, stemBottom));
+        context.DrawLine(pen, new Point(centerX - markerSize * 0.24, stemBottom), new Point(centerX + markerSize * 0.24, stemBottom));
+    }
+
+    private static double GetRapNoteY(Rect laneRect)
+    {
+        const double rapNoteHeight = 16d;
+        return laneRect.Top + ((laneRect.Height - rapNoteHeight) / 2d);
     }
 }

@@ -51,6 +51,11 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         return context.ChartOffset;
     }
 
+    private static TimeSpan ResolveChartTime(TimeSpan mediaTime, TimeSpan chartDelay)
+    {
+        return mediaTime - chartDelay;
+    }
+
     public event EventHandler<string>? StatusChanged;
 
     public event EventHandler? Completed;
@@ -230,7 +235,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             : _embeddedAudioPlayback?.Position ?? MaxZero(elapsed - countdownDuration);
         _embeddedAudioPlayback?.Update();
         var chartOffset = ResolveChartOffset(_embeddedContext);
-        var chartTime = mediaTime + chartOffset;
+        var chartTime = ResolveChartTime(mediaTime, chartOffset);
         _embeddedPerformanceState?.Update(chartTime);
 
         if (_embeddedDecoder is not null && !_embeddedAwaitingResultsAcknowledgement)
@@ -658,7 +663,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     : audioPlayback?.Position ?? MaxZero(elapsed - countdownDuration);
                 audioPlayback?.Update();
                 var chartOffset = ResolveChartOffset(context);
-                var chartTime = mediaTime + chartOffset;
+                var chartTime = ResolveChartTime(mediaTime, chartOffset);
                 performanceState?.Update(chartTime);
                 if (!awaitingResultsAcknowledgement && mediaTime > context.Song.Duration + TimeSpan.FromSeconds(2))
                 {
@@ -995,85 +1000,74 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             return;
         }
 
-        var phraseGroups = BuildLanePhrases(laneNotes);
-        var phraseDisplayRanges = BuildPhraseDisplayRanges(phraseGroups);
         var pixelsPerSecond = Math.Max(144d, gameplayRect.w * 0.155);
         var centerX = laneLeft + (int)(laneWidth * 0.32);
-        var fallbackMinPitch = laneNotes.Min(n => n.TargetPitch) - 2;
-        var fallbackMaxPitch = laneNotes.Max(n => n.TargetPitch) + 2;
-        var activeDisplayRange = ResolveDisplayRangeForTime(phraseGroups, phraseDisplayRanges, currentTime, fallbackMinPitch, fallbackMaxPitch);
+        var minPitch = song.MinPitch;
+        var maxPitch = song.MaxPitch;
+        var pitchRange = Math.Max(1, maxPitch - minPitch);
 
         SDL.SDL_SetRenderDrawColor(renderer, accent.r, accent.g, accent.b, accent.a);
 
-        for (var phraseIndex = 0; phraseIndex < phraseGroups.Count; phraseIndex++)
+        foreach (var note in laneNotes)
         {
-            var phrase = phraseGroups[phraseIndex];
-            var displayRange = phraseDisplayRanges[phraseIndex];
-            var phraseMinPitch = displayRange.MinPitch;
-            var phraseMaxPitch = displayRange.MaxPitch;
-            var phrasePitchRange = Math.Max(1, phraseMaxPitch - phraseMinPitch);
-
-            foreach (var note in phrase)
+            var delta = (note.StartTime - laneTime).TotalSeconds;
+            var noteX = centerX + (int)(delta * pixelsPerSecond);
+            var noteWidth = Math.Max(34, (int)(note.Duration.TotalSeconds * pixelsPerSecond));
+            if (noteX + noteWidth < laneLeft - 48 || noteX > laneLeft + laneWidth + 48)
             {
-                var delta = (note.StartTime - laneTime).TotalSeconds;
-                var noteX = centerX + (int)(delta * pixelsPerSecond);
-                var noteWidth = Math.Max(34, (int)(note.Duration.TotalSeconds * pixelsPerSecond));
-                if (noteX + noteWidth < laneLeft - 48 || noteX > laneLeft + laneWidth + 48)
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                var relativePitch = (note.TargetPitch - phraseMinPitch) / (double)phrasePitchRange;
-                var noteY = GetPitchTrackY(laneTop, laneHeight, relativePitch);
-                var glow = new SDL.SDL_Rect { x = noteX - 3, y = noteY - 3, w = noteWidth + 6, h = 28 };
-                FillRect(renderer, glow, new SDL.SDL_Color { r = accent.r, g = accent.g, b = accent.b, a = 64 });
-                var rect = new SDL.SDL_Rect { x = noteX, y = noteY, w = noteWidth, h = 22 };
-                SDL.SDL_RenderFillRect(renderer, ref rect);
-                var noteHighlight = new SDL.SDL_Rect { x = noteX + 2, y = noteY + 2, w = Math.Max(1, noteWidth - 4), h = 6 };
-                FillRect(renderer, noteHighlight, new SDL.SDL_Color { r = 255, g = 255, b = 255, a = 78 });
+            var noteY = note.IsRap
+                ? GetRapNoteY(laneTop, laneHeight, 22)
+                : GetPitchTrackY(laneTop, laneHeight, (note.TargetPitch - minPitch) / (double)pitchRange);
+            var noteProgress = performanceState?.GetNoteProgress(note);
+            if (note.IsRap)
+            {
+                DrawMicrophoneMarker(renderer, noteX, noteY, noteWidth, 22, accent);
+                DrawLaneNoteLyric(renderer, lyricFont, NormalizeLyric(note.Lyric), noteX, noteWidth, noteY + 28);
+                continue;
+            }
 
-                var noteProgress = performanceState?.GetNoteProgress(note);
-                if (noteProgress is not null)
+            var glow = new SDL.SDL_Rect { x = noteX - 3, y = noteY - 3, w = noteWidth + 6, h = 28 };
+            FillRect(renderer, glow, new SDL.SDL_Color { r = accent.r, g = accent.g, b = accent.b, a = 64 });
+            var rect = new SDL.SDL_Rect { x = noteX, y = noteY, w = noteWidth, h = 22 };
+            SDL.SDL_RenderFillRect(renderer, ref rect);
+            var noteHighlight = new SDL.SDL_Rect { x = noteX + 2, y = noteY + 2, w = Math.Max(1, noteWidth - 4), h = 6 };
+            FillRect(renderer, noteHighlight, new SDL.SDL_Color { r = 255, g = 255, b = 255, a = 78 });
+            if (noteProgress is not null)
+            {
+                foreach (var hitSegment in noteProgress.GetRenderedSegments(currentTime))
                 {
-                    foreach (var hitSegment in noteProgress.GetRenderedSegments(currentTime))
+                    var segmentStartFraction = note.Duration > TimeSpan.Zero
+                        ? Math.Clamp((hitSegment.Start - note.StartTime).TotalMilliseconds / note.Duration.TotalMilliseconds, 0d, 1d)
+                        : 0d;
+                    var segmentEndFraction = note.Duration > TimeSpan.Zero
+                        ? Math.Clamp((hitSegment.End - note.StartTime).TotalMilliseconds / note.Duration.TotalMilliseconds, 0d, 1d)
+                        : 0d;
+                    if (segmentEndFraction <= segmentStartFraction)
                     {
-                        var segmentStartFraction = note.Duration > TimeSpan.Zero
-                            ? Math.Clamp((hitSegment.Start - note.StartTime).TotalMilliseconds / note.Duration.TotalMilliseconds, 0d, 1d)
-                            : 0d;
-                        var segmentEndFraction = note.Duration > TimeSpan.Zero
-                            ? Math.Clamp((hitSegment.End - note.StartTime).TotalMilliseconds / note.Duration.TotalMilliseconds, 0d, 1d)
-                            : 0d;
-                        if (segmentEndFraction <= segmentStartFraction)
-                        {
-                            continue;
-                        }
-
-                        var goldX = noteX + (int)Math.Round(noteWidth * segmentStartFraction);
-                        var goldWidth = Math.Max(3, (int)Math.Round(noteWidth * (segmentEndFraction - segmentStartFraction)));
-                        var goldGlow = new SDL.SDL_Rect { x = goldX - 2, y = noteY - 4, w = goldWidth + 4, h = 30 };
-                        FillRect(renderer, goldGlow, new SDL.SDL_Color { r = 255, g = 232, b = 122, a = 110 });
-                        var goldRect = new SDL.SDL_Rect { x = goldX, y = noteY, w = goldWidth, h = 22 };
-                        FillRect(renderer, goldRect, new SDL.SDL_Color { r = 255, g = 213, b = 74, a = 255 });
-                        var goldHighlight = new SDL.SDL_Rect { x = goldX + 1, y = noteY + 1, w = Math.Max(1, goldWidth - 2), h = 6 };
-                        FillRect(renderer, goldHighlight, new SDL.SDL_Color { r = 255, g = 248, b = 186, a = 220 });
+                        continue;
                     }
+
+                    var goldX = noteX + (int)Math.Round(noteWidth * segmentStartFraction);
+                    var goldWidth = Math.Max(3, (int)Math.Round(noteWidth * (segmentEndFraction - segmentStartFraction)));
+                    var goldGlow = new SDL.SDL_Rect { x = goldX - 2, y = noteY - 4, w = goldWidth + 4, h = 30 };
+                    FillRect(renderer, goldGlow, new SDL.SDL_Color { r = 255, g = 232, b = 122, a = 110 });
+                    var goldRect = new SDL.SDL_Rect { x = goldX, y = noteY, w = goldWidth, h = 22 };
+                    FillRect(renderer, goldRect, new SDL.SDL_Color { r = 255, g = 213, b = 74, a = 255 });
+                    var goldHighlight = new SDL.SDL_Rect { x = goldX + 1, y = noteY + 1, w = Math.Max(1, goldWidth - 2), h = 6 };
+                    FillRect(renderer, goldHighlight, new SDL.SDL_Color { r = 255, g = 248, b = 186, a = 220 });
                 }
+            }
 
-                var lyric = NormalizeLyric(note.Lyric);
-                if (!string.IsNullOrWhiteSpace(lyric))
+            var lyric = NormalizeLyric(note.Lyric);
+            if (!string.IsNullOrWhiteSpace(lyric))
+            {
+                var lyricWidth = MeasureTextWidth(lyricFont, lyric);
+                if (lyricWidth <= noteWidth + 48)
                 {
-                    var lyricWidth = MeasureTextWidth(lyricFont, lyric);
-                    if (lyricWidth <= noteWidth + 48)
-                    {
-                        DrawTextWithShadow(
-                            renderer,
-                            lyricFont,
-                            lyric,
-                            noteX + 4,
-                            noteY + 28,
-                            new SDL.SDL_Color { r = 245, g = 245, b = 245, a = 232 },
-                            new SDL.SDL_Color { r = 0, g = 0, b = 0, a = 190 });
-                    }
+                    DrawLaneNoteLyric(renderer, lyricFont, lyric, noteX, noteWidth, noteY + 28);
                 }
             }
         }
@@ -1081,15 +1075,27 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         SDL.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 180);
         SDL.SDL_RenderDrawLine(renderer, centerX, laneTop, centerX, laneTop + laneHeight);
 
-        if (performanceState?.LatestPitch is { HasPitch: true } latestPitch)
+        if (performanceState is not null)
         {
-            var activeRange = Math.Max(1, activeDisplayRange.MaxPitch - activeDisplayRange.MinPitch);
-            var relativePitch = Math.Clamp((latestPitch.MidiPitch - activeDisplayRange.MinPitch) / activeRange, 0d, 1d);
-            var starY = GetPitchTrackY(laneTop, laneHeight, relativePitch);
-            var starColor = performanceState.IsCurrentPitchCorrect
-                ? new SDL.SDL_Color { r = 255, g = 222, b = 92, a = 255 }
-                : new SDL.SDL_Color { r = 255, g = 255, b = 255, a = 245 };
-            DrawPitchStar(renderer, centerX, starY + 11, 13, starColor);
+            if (performanceState.CurrentNote?.IsRap == true)
+            {
+                if (performanceState.HasRecentSignal)
+                {
+                    var starColor = performanceState.IsCurrentPitchCorrect
+                        ? new SDL.SDL_Color { r = 255, g = 222, b = 92, a = 255 }
+                        : new SDL.SDL_Color { r = 255, g = 255, b = 255, a = 245 };
+                    DrawPitchStar(renderer, centerX, GetRapNoteY(laneTop, laneHeight, 22) + 11, 13, starColor);
+                }
+            }
+            else if (performanceState.GetDisplayedMidiPitch(currentTime) is double midiPitch)
+            {
+                var relativePitch = Math.Clamp((midiPitch - minPitch) / (double)pitchRange, 0d, 1d);
+                var starY = GetPitchTrackY(laneTop, laneHeight, relativePitch);
+                var starColor = performanceState.IsCurrentPitchCorrect
+                    ? new SDL.SDL_Color { r = 255, g = 222, b = 92, a = 255 }
+                    : new SDL.SDL_Color { r = 255, g = 255, b = 255, a = 245 };
+                DrawPitchStar(renderer, centerX, starY + 11, 13, starColor);
+            }
         }
 
         DrawPhrasePopup(renderer, lyricFont, performanceState?.GetActivePhrasePopup(currentTime), centerX, laneTop, laneHeight, isTop, accent);
@@ -1656,71 +1662,14 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         return phrases;
     }
 
-    private static IReadOnlyList<PhraseDisplayRange> BuildPhraseDisplayRanges(IReadOnlyList<IReadOnlyList<PitchWindow>> phrases)
-    {
-        var ranges = new PhraseDisplayRange[phrases.Count];
-        for (var index = 0; index < phrases.Count; index++)
-        {
-            var currentMin = phrases[index].Min(note => note.TargetPitch) - 2;
-            var currentMax = phrases[index].Max(note => note.TargetPitch) + 2;
-
-            var neighborhoodMin = currentMin;
-            var neighborhoodMax = currentMax;
-            for (var neighborIndex = Math.Max(0, index - 1); neighborIndex <= Math.Min(phrases.Count - 1, index + 1); neighborIndex++)
-            {
-                neighborhoodMin = Math.Min(neighborhoodMin, phrases[neighborIndex].Min(note => note.TargetPitch) - 2);
-                neighborhoodMax = Math.Max(neighborhoodMax, phrases[neighborIndex].Max(note => note.TargetPitch) + 2);
-            }
-
-            var blendedMin = (int)Math.Floor(currentMin * 0.7 + neighborhoodMin * 0.3);
-            var blendedMax = (int)Math.Ceiling(currentMax * 0.7 + neighborhoodMax * 0.3);
-            ranges[index] = new PhraseDisplayRange(
-                Math.Min(currentMin, blendedMin),
-                Math.Max(currentMax, blendedMax));
-        }
-
-        return ranges;
-    }
-
-    private static PhraseDisplayRange ResolveDisplayRangeForTime(
-        IReadOnlyList<IReadOnlyList<PitchWindow>> phrases,
-        IReadOnlyList<PhraseDisplayRange> displayRanges,
-        TimeSpan currentTime,
-        int fallbackMinPitch,
-        int fallbackMaxPitch)
-    {
-        if (phrases.Count == 0 || displayRanges.Count == 0)
-        {
-            return new PhraseDisplayRange(fallbackMinPitch, fallbackMaxPitch);
-        }
-
-        var bestIndex = 0;
-        var bestDistance = double.MaxValue;
-        for (var index = 0; index < phrases.Count; index++)
-        {
-            var phrase = phrases[index];
-            var phraseStart = phrase[0].StartTime - TimeSpan.FromSeconds(1.25);
-            var phraseEnd = phrase[^1].StartTime + phrase[^1].Duration + TimeSpan.FromSeconds(0.25);
-            if (currentTime >= phraseStart && currentTime <= phraseEnd)
-            {
-                return displayRanges[index];
-            }
-
-            var phraseMidpoint = phrase[0].StartTime + TimeSpan.FromTicks((phrase[^1].StartTime + phrase[^1].Duration - phrase[0].StartTime).Ticks / 2);
-            var distance = Math.Abs((currentTime - phraseMidpoint).TotalMilliseconds);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                bestIndex = index;
-            }
-        }
-
-        return displayRanges[bestIndex];
-    }
-
     private static int GetPitchTrackY(int laneTop, int laneHeight, double relativePitch)
     {
         return laneTop + laneHeight - 28 - (int)(Math.Clamp(relativePitch, 0d, 1d) * (laneHeight - 42));
+    }
+
+    private static int GetRapNoteY(int laneTop, int laneHeight, int noteHeight)
+    {
+        return laneTop + ((laneHeight - noteHeight) / 2);
     }
 
     private static string NormalizeLyric(string lyric)
@@ -1817,6 +1766,55 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             var outerY = centerY + (int)Math.Round(Math.Sin(angle) * radius);
             SDL.SDL_RenderDrawLine(renderer, innerX, innerY, outerX, outerY);
         }
+    }
+
+    private static void DrawMicrophoneMarker(IntPtr renderer, int noteX, int noteY, int noteWidth, int noteHeight, SDL.SDL_Color color)
+    {
+        var markerSize = Math.Max(12, Math.Min(18, noteHeight));
+        var centerX = noteX + Math.Min(noteWidth / 2, (int)Math.Round(markerSize * 0.75));
+        var headWidth = Math.Max(8, (int)Math.Round(markerSize * 0.55));
+        var headHeight = Math.Max(10, (int)Math.Round(markerSize * 0.72));
+        var headRect = new SDL.SDL_Rect
+        {
+            x = centerX - headWidth / 2,
+            y = noteY + 1,
+            w = headWidth,
+            h = headHeight
+        };
+
+        FillRect(renderer, new SDL.SDL_Rect
+        {
+            x = headRect.x - 2,
+            y = headRect.y - 2,
+            w = headRect.w + 4,
+            h = headRect.h + 4
+        }, WithAlpha(color, 48));
+        FillRect(renderer, headRect, color);
+        DrawRect(renderer, headRect, White());
+
+        var stemTopY = headRect.y + headRect.h;
+        var stemBottomY = stemTopY + Math.Max(4, markerSize / 3);
+        SDL.SDL_SetRenderDrawColor(renderer, 255, 255, 255, 220);
+        SDL.SDL_RenderDrawLine(renderer, centerX, stemTopY, centerX, stemBottomY);
+        SDL.SDL_RenderDrawLine(renderer, centerX - markerSize / 4, stemBottomY, centerX + markerSize / 4, stemBottomY);
+    }
+
+    private static void DrawLaneNoteLyric(IntPtr renderer, IntPtr font, string lyric, int noteX, int noteWidth, int y)
+    {
+        if (string.IsNullOrWhiteSpace(lyric))
+        {
+            return;
+        }
+
+        var lyricX = noteX + 4;
+        DrawTextWithShadow(
+            renderer,
+            font,
+            lyric,
+            lyricX,
+            y,
+            new SDL.SDL_Color { r = 245, g = 245, b = 245, a = 232 },
+            new SDL.SDL_Color { r = 0, g = 0, b = 0, a = 190 });
     }
 
     private static void DrawBar(IntPtr renderer, int x, int y, int width, int height, byte r, byte g, byte b, byte a)
@@ -2063,6 +2061,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
         public MicPitchSample LatestPitch => _microphone?.LatestPitch ?? MicPitchSample.None;
 
+        public bool HasRecentSignal => _microphone?.HasRecentSignal ?? false;
+
         public PitchWindow? CurrentNote { get; private set; }
 
         public bool IsCurrentPitchCorrect { get; private set; }
@@ -2093,13 +2093,32 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             var latestPitch = LatestPitch;
             var isCorrect = false;
 
-            if (CurrentNote is not null && currentNoteState is not null && latestPitch.HasPitch)
+            if (CurrentNote is not null && currentNoteState is not null)
             {
-                var pitchDelta = GetRegisterFlexiblePitchDelta(latestPitch.MidiPitch, CurrentNote.TargetPitch);
-                isCorrect = latestPitch.Confidence >= MinimumPitchConfidence && pitchDelta <= AcceptablePitchDeltaSemitones;
-                if (isCorrect)
+                if (CurrentNote.IsRap)
                 {
-                    currentNoteState.RegisterHit(chartTime, delta, pitchDelta);
+                    isCorrect = HasRecentSignal;
+                    if (isCorrect)
+                    {
+                        currentNoteState.RegisterHit(chartTime, delta, 0d);
+                    }
+                    else
+                    {
+                        currentNoteState.CloseOpenSegment(chartTime);
+                    }
+                }
+                else if (latestPitch.HasPitch)
+                {
+                    var pitchDelta = GetRegisterFlexiblePitchDelta(latestPitch.MidiPitch, CurrentNote.TargetPitch);
+                    isCorrect = latestPitch.Confidence >= MinimumPitchConfidence && pitchDelta <= AcceptablePitchDeltaSemitones;
+                    if (isCorrect)
+                    {
+                        currentNoteState.RegisterHit(chartTime, delta, pitchDelta);
+                    }
+                    else
+                    {
+                        currentNoteState.CloseOpenSegment(chartTime);
+                    }
                 }
                 else
                 {
@@ -2125,6 +2144,23 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         public NotePerformanceState? GetNoteProgress(PitchWindow note)
         {
             return _noteStates.GetValueOrDefault(note);
+        }
+
+        public double? GetDisplayedMidiPitch(TimeSpan chartTime)
+        {
+            var latestPitch = LatestPitch;
+            if (!latestPitch.HasPitch)
+            {
+                return null;
+            }
+
+            var anchorPitch = CurrentNote?.TargetPitch ?? FindClosestNote(chartTime)?.TargetPitch;
+            if (anchorPitch is null)
+            {
+                return latestPitch.MidiPitch;
+            }
+
+            return AlignPitchToDisplayRegister(latestPitch.MidiPitch, anchorPitch.Value);
         }
 
         public void Dispose()
@@ -2190,6 +2226,27 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             }
 
             return null;
+        }
+
+        private PitchWindow? FindClosestNote(TimeSpan chartTime)
+        {
+            PitchWindow? closestNote = null;
+            var closestDistance = double.MaxValue;
+
+            foreach (var note in _laneNotes)
+            {
+                var noteMidpoint = note.StartTime + TimeSpan.FromTicks(note.Duration.Ticks / 2);
+                var distance = Math.Abs((chartTime - noteMidpoint).TotalMilliseconds);
+                if (distance >= closestDistance)
+                {
+                    continue;
+                }
+
+                closestDistance = distance;
+                closestNote = note;
+            }
+
+            return closestNote;
         }
 
         private void FinalizeEndedNotes(TimeSpan chartTime)
@@ -2263,6 +2320,12 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         {
             var normalizedDelta = Math.Abs(detectedMidiPitch - targetMidiPitch) % 12d;
             return Math.Min(normalizedDelta, 12d - normalizedDelta);
+        }
+
+        private static double AlignPitchToDisplayRegister(double detectedMidiPitch, int anchorMidiPitch)
+        {
+            var octaveOffset = Math.Round((anchorMidiPitch - detectedMidiPitch) / 12d);
+            return detectedMidiPitch + octaveOffset * 12d;
         }
 
         private PhrasePerformanceSummary BuildPhraseSummary(IReadOnlyList<PitchWindow> phrase)
@@ -2384,6 +2447,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         private const int CaptureSampleRate = 48000;
         private const int CaptureWindowSize = 2048;
         private const int CaptureHopSize = 512;
+        private const double MinimumSignalRms = 0.008;
+        private const double MinimumPitchRms = 0.012;
         private readonly uint _audioDeviceId;
         private readonly string _deviceName;
         private readonly float[] _sampleHistory = new float[CaptureWindowSize * 4];
@@ -2401,6 +2466,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         }
 
         public MicPitchSample LatestPitch { get; private set; } = MicPitchSample.None;
+
+        public bool HasRecentSignal { get; private set; }
 
         public static MicrophoneCaptureState? TryCreate(int preferredCaptureIndex, string label, double gainPercent)
         {
@@ -2441,6 +2508,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             if (_audioDeviceId == 0)
             {
                 LatestPitch = MicPitchSample.None;
+                HasRecentSignal = false;
                 return;
             }
 
@@ -2532,7 +2600,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             }
 
             var rms = Math.Sqrt(energy / CaptureWindowSize);
-            if (rms < 0.012)
+            HasRecentSignal = rms >= MinimumSignalRms;
+            if (rms < MinimumPitchRms)
             {
                 return MicPitchSample.None;
             }
@@ -3542,10 +3611,6 @@ internal readonly record struct PhrasePopupState(
     string Rating,
     TimeSpan ShownAt,
     TimeSpan Elapsed);
-
-internal readonly record struct PhraseDisplayRange(
-    int MinPitch,
-    int MaxPitch);
 
 internal readonly record struct PlayerPerformanceSummary(
     string ScoreDisplay,

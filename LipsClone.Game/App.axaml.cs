@@ -23,7 +23,7 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             DiagnosticConsole.Info("Classic desktop lifetime detected. Preparing loading window.");
-            var assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets", "Songs");
+            var assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets");
             var songMemoryStore = new SongMemoryStore(new SongPreloader(new SongAssetLoader(new UltraStarSongParser())), assetRoot);
             var loadingViewModel = new LoadingWindowViewModel();
             var loadingWindow = new LoadingWindow
