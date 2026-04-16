@@ -16,6 +16,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
     private const double MinimumPitchConfidence = 0.40d;
     private const double AcceptablePitchDeltaSemitones = 1.05d;
     private const double FullAccuracyPitchDeltaSemitones = 1.05d;
+    private const double VideoFrameTimestampToleranceSeconds = 0.002d;
     private static readonly TimeSpan GameplayOverlayStatusDuration = TimeSpan.FromSeconds(1.6);
     private static bool _loggedRenderCopyFailure;
     private static int _videoTextureReplaceCount;
@@ -23,11 +24,12 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
     private static int _videoNoTextureCount;
     private static int _videoAdvanceMissCount;
     private static readonly Dictionary<LyricPhraseCacheKey, IReadOnlyList<LyricPhrase>> LyricPhraseCache = new();
+    private static readonly Dictionary<LyricPhraseCacheKey, IReadOnlyList<PitchWindow>> LaneNotesCache = new();
     private static readonly Dictionary<TextCacheKey, CachedTextTexture> TextTextureCache = new();
     private bool _loggedEmbeddedFirstFrameUpload;
     private Process? _gameplayProcess;
     private GameplayLaunchContext? _embeddedContext;
-    private Stopwatch? _embeddedStopwatch;
+    private GameplayClock? _embeddedClock;
     private AudioPlaybackState? _embeddedAudioPlayback;
     private GameplayPerformanceState? _embeddedPerformanceState;
     private VideoDecoderState? _embeddedDecoder;
@@ -35,9 +37,6 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
     private IntPtr _embeddedTitleFont;
     private IntPtr _embeddedBodyFont;
     private double _embeddedLastPresentedFramePts = -1;
-    private bool _embeddedPlaybackStarted;
-    private bool _embeddedAwaitingResultsAcknowledgement;
-    private TimeSpan _embeddedFinishedMediaTime = TimeSpan.Zero;
     private long _embeddedLastRenderTimestamp;
     private double _embeddedSmoothedRenderFps;
     private string? _gameplayOverlayStatus;
@@ -64,7 +63,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
     public bool IsRunning => _gameplayProcess is { HasExited: false } || _embeddedContext is not null;
 
-    public bool IsAwaitingResultsAcknowledgement => _embeddedAwaitingResultsAcknowledgement;
+    public bool IsAwaitingResultsAcknowledgement => _embeddedClock?.AwaitingResultsAcknowledgement ?? false;
 
     public bool TryAdjustEmbeddedVocalLevel(int direction)
     {
@@ -168,7 +167,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
     public bool TryAcknowledgeResults()
     {
-        if (_embeddedAwaitingResultsAcknowledgement)
+        if (_embeddedClock?.AwaitingResultsAcknowledgement == true)
         {
             StopEmbeddedSession(raiseCompleted: true);
             return true;
@@ -190,10 +189,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         }
 
         _embeddedContext = context;
-        _embeddedStopwatch = Stopwatch.StartNew();
-        _embeddedPlaybackStarted = false;
-        _embeddedAwaitingResultsAcknowledgement = false;
-        _embeddedFinishedMediaTime = TimeSpan.Zero;
+        _embeddedClock = new GameplayClock(TimeSpan.FromSeconds(3));
+        _embeddedClock.Restart();
         _embeddedLastPresentedFramePts = -1;
         _embeddedLastRenderTimestamp = 0;
         _embeddedSmoothedRenderFps = 0;
@@ -228,34 +225,19 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
     public void RenderEmbedded(IntPtr renderer, int outputWidth, int outputHeight)
     {
-        if (_embeddedContext is null || _embeddedStopwatch is null)
+        if (_embeddedContext is null || _embeddedClock is null)
         {
             return;
         }
 
-        var countdownDuration = TimeSpan.FromSeconds(3);
-        var elapsed = _embeddedStopwatch.Elapsed;
-        var isPreroll = elapsed < countdownDuration;
         var renderFps = UpdateRenderFps(ref _embeddedLastRenderTimestamp, ref _embeddedSmoothedRenderFps);
-        if (!_embeddedPlaybackStarted && !isPreroll && !_embeddedAwaitingResultsAcknowledgement)
-        {
-            _embeddedAudioPlayback?.Start();
-            _embeddedPlaybackStarted = true;
-        }
-
-        var mediaTime = _embeddedAwaitingResultsAcknowledgement
-            ? _embeddedFinishedMediaTime
-            : isPreroll
-            ? TimeSpan.Zero
-            : _embeddedAudioPlayback?.Position ?? MaxZero(elapsed - countdownDuration);
-        _embeddedAudioPlayback?.Update();
         var chartOffset = ResolveChartOffset(_embeddedContext);
-        var chartTime = ResolveChartTime(mediaTime, chartOffset);
-        _embeddedPerformanceState?.Update(chartTime);
+        var timing = _embeddedClock.Advance(_embeddedAudioPlayback, _embeddedContext.Song, chartOffset);
+        _embeddedPerformanceState?.Update(timing.ChartTime);
 
-        if (_embeddedDecoder is not null && !_embeddedAwaitingResultsAcknowledgement)
+        if (_embeddedDecoder is not null && !timing.IsFinished)
         {
-            var videoTimeSeconds = Math.Max(0, mediaTime.TotalSeconds - _embeddedContext.Song.VideoGap.TotalSeconds);
+            var videoTimeSeconds = ResolveVideoTimeSeconds(timing.MediaTime, _embeddedContext.Song.VideoGap);
             var presented = _embeddedDecoder.TryAdvanceTo(videoTimeSeconds, out var frameData);
             if (presented && frameData.PresentationTimestamp >= _embeddedLastPresentedFramePts)
             {
@@ -272,7 +254,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 _videoAdvanceMissCount++;
                 if (ShouldLogVerboseEvent(_videoAdvanceMissCount, 300))
                 {
-                    DiagnosticConsole.Info($"Embedded gameplay is waiting for the next video frame. waitCount={_videoAdvanceMissCount}, mediaTime={mediaTime.TotalSeconds:F3}s, chartTime={chartTime.TotalSeconds:F3}s, targetVideoTime={videoTimeSeconds:F3}s, lastPresentedFrame={_embeddedLastPresentedFramePts:F3}s, textureReady={_embeddedVideoTexture != IntPtr.Zero}.");
+                    DiagnosticConsole.Info($"Embedded gameplay is waiting for the next video frame. waitCount={_videoAdvanceMissCount}, mediaTime={timing.MediaTime.TotalSeconds:F3}s, chartTime={timing.ChartTime.TotalSeconds:F3}s, targetVideoTime={videoTimeSeconds:F3}s, lastPresentedFrame={_embeddedLastPresentedFramePts:F3}s, textureReady={_embeddedVideoTexture != IntPtr.Zero}.");
                 }
             }
         }
@@ -283,12 +265,12 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             _embeddedTitleFont,
             _embeddedBodyFont,
             _embeddedContext,
-            mediaTime,
-            chartTime,
+            timing.MediaTime,
+            timing.ChartTime,
             chartOffset,
-            isPreroll ? countdownDuration - elapsed : TimeSpan.Zero,
-            isPreroll,
-            _embeddedAwaitingResultsAcknowledgement,
+            timing.PrerollRemaining,
+            timing.IsPreroll,
+            timing.IsFinished,
             _embeddedPerformanceState,
             _embeddedLastPresentedFramePts,
             _embeddedDecoder?.NominalFramesPerSecond ?? 0,
@@ -298,19 +280,27 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             outputHeight,
             presentFrame: false);
 
-        if (!_embeddedAwaitingResultsAcknowledgement &&
-            ((_embeddedPlaybackStarted && _embeddedAudioPlayback is { IsFinished: true } && mediaTime >= _embeddedContext.Song.Duration) ||
-             mediaTime > _embeddedContext.Song.Duration + TimeSpan.FromSeconds(2)))
+        if (timing.CompletionJustReached)
         {
-            _embeddedAwaitingResultsAcknowledgement = true;
-            _embeddedFinishedMediaTime = mediaTime;
-            _embeddedPerformanceState?.FinalizeAll(mediaTime);
+            _embeddedPerformanceState?.FinalizeAll(timing.ChartTime);
             PublishStatus("Song complete. Press Enter to continue.");
         }
     }
 
     public static bool TryHandleStandaloneLaunch(string[] args)
     {
+        if (TryParseTimingHarnessArguments(args, out var harnessOptions))
+        {
+            var harnessSongLoader = new SongAssetLoader(new UltraStarSongParser());
+            var harnessSong = harnessSongLoader.LoadSong(harnessOptions.SongFilePath);
+            GameplayTimingHarness.Run(new GameplayTimingHarnessOptions(
+                harnessSong,
+                harnessOptions.ChartOffset,
+                harnessOptions.Step,
+                harnessOptions.Duration));
+            return true;
+        }
+
         if (!TryParseStandaloneArguments(args, out var options))
         {
             return false;
@@ -328,6 +318,48 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             ShowPlayerTwo = options.ShowPlayerTwo,
             ChartOffset = options.ChartOffset
         }, CancellationToken.None);
+        return true;
+    }
+
+    private static bool TryParseTimingHarnessArguments(string[] args, out TimingHarnessLaunchOptions options)
+    {
+        options = default;
+
+        if (!args.Contains("--sync-harness") && !args.Contains("--gameplay-sync-harness"))
+        {
+            return false;
+        }
+
+        string? songFilePath = null;
+        var chartOffset = TimeSpan.Zero;
+        var step = TimeSpan.FromMilliseconds(1000d / TargetFramesPerSecond);
+        var duration = TimeSpan.Zero;
+
+        for (var index = 0; index < args.Length; index++)
+        {
+            switch (args[index])
+            {
+                case "--song-file" when index + 1 < args.Length:
+                    songFilePath = args[++index];
+                    break;
+                case "--chart-offset-ms" when index + 1 < args.Length:
+                    chartOffset = TimeSpan.FromMilliseconds(double.Parse(args[++index], CultureInfo.InvariantCulture));
+                    break;
+                case "--harness-step-ms" when index + 1 < args.Length:
+                    step = TimeSpan.FromMilliseconds(double.Parse(args[++index], CultureInfo.InvariantCulture));
+                    break;
+                case "--harness-duration-seconds" when index + 1 < args.Length:
+                    duration = TimeSpan.FromSeconds(double.Parse(args[++index], CultureInfo.InvariantCulture));
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(songFilePath))
+        {
+            throw new InvalidOperationException("Gameplay sync harness launch is missing '--song-file'.");
+        }
+
+        options = new TimingHarnessLaunchOptions(songFilePath, chartOffset, step, duration);
         return true;
     }
 
@@ -503,13 +535,11 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         }
 
         _embeddedContext = null;
-        _embeddedStopwatch = null;
-        _embeddedPlaybackStarted = false;
-        _embeddedAwaitingResultsAcknowledgement = false;
-        _embeddedFinishedMediaTime = TimeSpan.Zero;
+        _embeddedClock = null;
         _embeddedLastPresentedFramePts = -1;
         _gameplayOverlayStatus = null;
         _gameplayOverlayStatusUntilTimestamp = 0;
+        ClearTextTextureCache();
 
         if (raiseCompleted)
         {
@@ -611,12 +641,9 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 }
             }
 
-            var songStopwatch = Stopwatch.StartNew();
-            var countdownDuration = TimeSpan.FromSeconds(3);
+            var gameplayClock = new GameplayClock(TimeSpan.FromSeconds(3));
+            gameplayClock.Restart();
             var lastPresentedFramePts = -1.0;
-            var playbackStarted = false;
-            var awaitingResultsAcknowledgement = false;
-            var finishedMediaTime = TimeSpan.Zero;
             long lastRenderTimestamp = 0;
             var smoothedRenderFps = 0d;
             var running = true;
@@ -631,7 +658,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
                 while (SDL.SDL_PollEvent(out var sdlEvent) == 1)
                 {
-                    if (!awaitingResultsAcknowledgement &&
+                    if (!gameplayClock.AwaitingResultsAcknowledgement &&
                         sdlEvent.type == SDL.SDL_EventType.SDL_KEYDOWN &&
                         sdlEvent.key.keysym.sym is SDL.SDL_Keycode.SDLK_UP or SDL.SDL_Keycode.SDLK_DOWN)
                     {
@@ -650,7 +677,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                         continue;
                     }
 
-                    if (!awaitingResultsAcknowledgement &&
+                    if (!gameplayClock.AwaitingResultsAcknowledgement &&
                         sdlEvent.type == SDL.SDL_EventType.SDL_KEYDOWN &&
                         sdlEvent.key.keysym.sym is SDL.SDL_Keycode.SDLK_LEFT or SDL.SDL_Keycode.SDLK_RIGHT)
                     {
@@ -672,13 +699,13 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     if (sdlEvent.type == SDL.SDL_EventType.SDL_QUIT ||
                         (sdlEvent.type == SDL.SDL_EventType.SDL_KEYDOWN &&
                          sdlEvent.key.keysym.sym == SDL.SDL_Keycode.SDLK_ESCAPE &&
-                         !awaitingResultsAcknowledgement))
+                         !gameplayClock.AwaitingResultsAcknowledgement))
                     {
                         running = false;
                         break;
                     }
 
-                    if (awaitingResultsAcknowledgement &&
+                    if (gameplayClock.AwaitingResultsAcknowledgement &&
                         sdlEvent.type == SDL.SDL_EventType.SDL_KEYDOWN &&
                         sdlEvent.key.repeat == 0 &&
                         (sdlEvent.key.keysym.sym == SDL.SDL_Keycode.SDLK_RETURN ||
@@ -689,34 +716,13 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     }
                 }
 
-                var elapsed = songStopwatch.Elapsed;
-                var isPreroll = elapsed < countdownDuration;
-                if (!playbackStarted && !isPreroll && !awaitingResultsAcknowledgement)
-                {
-                    audioPlayback?.Start();
-                    playbackStarted = true;
-                }
-
-                var mediaTime = awaitingResultsAcknowledgement
-                    ? finishedMediaTime
-                    : isPreroll
-                    ? TimeSpan.Zero
-                    : audioPlayback?.Position ?? MaxZero(elapsed - countdownDuration);
-                audioPlayback?.Update();
                 var chartOffset = ResolveChartOffset(context);
-                var chartTime = ResolveChartTime(mediaTime, chartOffset);
-                performanceState?.Update(chartTime);
-                if (!awaitingResultsAcknowledgement && mediaTime > context.Song.Duration + TimeSpan.FromSeconds(2))
-                {
-                    awaitingResultsAcknowledgement = true;
-                    finishedMediaTime = mediaTime;
-                    performanceState?.FinalizeAll(mediaTime);
-                    PublishStatus("Song complete. Press Enter to continue.");
-                }
+                var timing = gameplayClock.Advance(audioPlayback, context.Song, chartOffset);
+                performanceState?.Update(timing.ChartTime);
 
-                if (decoder is not null && !awaitingResultsAcknowledgement)
+                if (decoder is not null && !timing.IsFinished)
                 {
-                    var videoTimeSeconds = Math.Max(0, mediaTime.TotalSeconds - context.Song.VideoGap.TotalSeconds);
+                    var videoTimeSeconds = ResolveVideoTimeSeconds(timing.MediaTime, context.Song.VideoGap);
                     var presented = decoder.TryAdvanceTo(videoTimeSeconds, out var frameData);
                     if (presented && frameData.PresentationTimestamp >= lastPresentedFramePts)
                     {
@@ -733,12 +739,12 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     titleFont,
                     bodyFont,
                     context,
-                    mediaTime,
-                    chartTime,
+                    timing.MediaTime,
+                    timing.ChartTime,
                     chartOffset,
-                    isPreroll ? countdownDuration - elapsed : TimeSpan.Zero,
-                    isPreroll,
-                    awaitingResultsAcknowledgement,
+                    timing.PrerollRemaining,
+                    timing.IsPreroll,
+                    timing.IsFinished,
                     performanceState,
                     lastPresentedFramePts,
                     decoder?.NominalFramesPerSecond ?? 0,
@@ -747,11 +753,9 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     outputWidth,
                     outputHeight);
 
-                if (!awaitingResultsAcknowledgement && playbackStarted && audioPlayback is { IsFinished: true } && mediaTime >= context.Song.Duration)
+                if (timing.CompletionJustReached)
                 {
-                    awaitingResultsAcknowledgement = true;
-                    finishedMediaTime = mediaTime;
-                    performanceState?.FinalizeAll(mediaTime);
+                    performanceState?.FinalizeAll(timing.ChartTime);
                     PublishStatus("Song complete. Press Enter to continue.");
                 }
 
@@ -768,6 +772,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             audioPlayback?.Dispose();
             performanceState?.Dispose();
             decoder?.Dispose();
+            ClearTextTextureCache();
 
             if (videoTexture != IntPtr.Zero)
             {
@@ -1039,8 +1044,8 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         var centerX = laneLeft + (int)(laneWidth * 0.32);
         DrawBeatGrid(renderer, song, laneTime, centerX, pixelsPerSecond, laneLeft, laneWidth, laneTop, laneHeight);
 
-        var laneNotes = GetLaneNotes(song, lanePart, visible).ToArray();
-        if (laneNotes.Length == 0)
+        var laneNotes = GetLaneNotes(song, lanePart, visible);
+        if (laneNotes.Count == 0)
         {
             return;
         }
@@ -1644,14 +1649,24 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         return phrases;
     }
 
-    private static IEnumerable<PitchWindow> GetLaneNotes(Song song, VocalPart part, bool laneVisible)
+    private static IReadOnlyList<PitchWindow> GetLaneNotes(Song song, VocalPart part, bool laneVisible)
     {
         if (!laneVisible && part == VocalPart.PlayerTwo)
         {
             return Array.Empty<PitchWindow>();
         }
 
-        return song.PitchWindows.Where(window => MatchesPart(window, part, song.IsDuet));
+        var cacheKey = new LyricPhraseCacheKey(song, part);
+        if (LaneNotesCache.TryGetValue(cacheKey, out var cachedNotes))
+        {
+            return cachedNotes;
+        }
+
+        var notes = song.PitchWindows
+            .Where(window => MatchesPart(window, part, song.IsDuet))
+            .ToArray();
+        LaneNotesCache[cacheKey] = notes;
+        return notes;
     }
 
     private static bool MatchesPart(PitchWindow window, VocalPart part, bool isDuet)
@@ -2027,6 +2042,24 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
     private static TimeSpan MaxZero(TimeSpan value) => value < TimeSpan.Zero ? TimeSpan.Zero : value;
 
+    private static double ResolveVideoTimeSeconds(TimeSpan mediaTime, TimeSpan videoGap)
+    {
+        return Math.Max(0d, (mediaTime - videoGap).TotalSeconds);
+    }
+
+    private static void ClearTextTextureCache()
+    {
+        foreach (var cached in TextTextureCache.Values)
+        {
+            if (cached.Texture != IntPtr.Zero)
+            {
+                SDL.SDL_DestroyTexture(cached.Texture);
+            }
+        }
+
+        TextTextureCache.Clear();
+    }
+
     private static double UpdateRenderFps(ref long lastTimestamp, ref double smoothedFramesPerSecond)
     {
         var currentTimestamp = Stopwatch.GetTimestamp();
@@ -2084,6 +2117,93 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         }
     }
 
+    private sealed class GameplayClock
+    {
+        private readonly Stopwatch _stopwatch = new();
+        private readonly TimeSpan _prerollDuration;
+        private bool _completionSignaled;
+
+        public GameplayClock(TimeSpan prerollDuration)
+        {
+            _prerollDuration = prerollDuration;
+        }
+
+        public bool PlaybackStarted { get; private set; }
+
+        public bool AwaitingResultsAcknowledgement { get; private set; }
+
+        public TimeSpan FinishedMediaTime { get; private set; }
+
+        public void Restart()
+        {
+            _stopwatch.Restart();
+            PlaybackStarted = false;
+            AwaitingResultsAcknowledgement = false;
+            FinishedMediaTime = TimeSpan.Zero;
+            _completionSignaled = false;
+        }
+
+        public GameplayTimingSnapshot Advance(AudioPlaybackState? audioPlayback, Song song, TimeSpan chartOffset)
+        {
+            var elapsed = _stopwatch.Elapsed;
+            var isPreroll = elapsed < _prerollDuration;
+
+            if (!PlaybackStarted && !isPreroll && !AwaitingResultsAcknowledgement)
+            {
+                audioPlayback?.Start();
+                PlaybackStarted = true;
+            }
+
+            if (!AwaitingResultsAcknowledgement)
+            {
+                audioPlayback?.Update();
+            }
+
+            var mediaTime = AwaitingResultsAcknowledgement
+                ? FinishedMediaTime
+                : isPreroll
+                    ? TimeSpan.Zero
+                    : audioPlayback?.Position ?? MaxZero(elapsed - _prerollDuration);
+            var chartTime = ResolveChartTime(mediaTime, chartOffset);
+            var completionJustReached = false;
+
+            if (!AwaitingResultsAcknowledgement && ShouldComplete(song, chartTime, audioPlayback))
+            {
+                AwaitingResultsAcknowledgement = true;
+                FinishedMediaTime = mediaTime;
+                completionJustReached = !_completionSignaled;
+                _completionSignaled = true;
+            }
+
+            return new GameplayTimingSnapshot(
+                mediaTime,
+                chartTime,
+                isPreroll ? _prerollDuration - elapsed : TimeSpan.Zero,
+                isPreroll,
+                AwaitingResultsAcknowledgement,
+                completionJustReached);
+        }
+
+        private bool ShouldComplete(Song song, TimeSpan chartTime, AudioPlaybackState? audioPlayback)
+        {
+            var chartHasReachedEnd = chartTime >= song.Duration;
+            if (PlaybackStarted && audioPlayback is { IsFinished: true } && chartHasReachedEnd)
+            {
+                return true;
+            }
+
+            return chartTime > song.Duration + TimeSpan.FromSeconds(2);
+        }
+    }
+
+    private readonly record struct GameplayTimingSnapshot(
+        TimeSpan MediaTime,
+        TimeSpan ChartTime,
+        TimeSpan PrerollRemaining,
+        bool IsPreroll,
+        bool IsFinished,
+        bool CompletionJustReached);
+
     private sealed class GameplayPerformanceState : IDisposable
     {
         public PlayerPerformanceState PlayerOne { get; }
@@ -2134,6 +2254,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         private readonly TimeSpan[] _phraseEndTimes;
         private TimeSpan _lastUpdateTime = TimeSpan.Zero;
         private bool _hasUpdateTime;
+        private int _activeNoteSearchIndex;
         private int _lastFinalizedIndex = -1;
         private int _lastCompletedPhraseIndex = -1;
         private int _streak;
@@ -2176,6 +2297,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             if (delta < TimeSpan.Zero)
             {
                 delta = TimeSpan.Zero;
+                _activeNoteSearchIndex = 0;
             }
 
             CurrentNote = FindActiveNote(chartTime);
@@ -2190,7 +2312,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     isCorrect = HasRecentSignal;
                     if (isCorrect)
                     {
-                        currentNoteState.RegisterHit(chartTime, delta, 0d);
+                        currentNoteState.RegisterHit(CurrentNote, chartTime, delta, 0d);
                     }
                     else
                     {
@@ -2203,7 +2325,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                     isCorrect = latestPitch.Confidence >= MinimumPitchConfidence && pitchDelta <= AcceptablePitchDeltaSemitones;
                     if (isCorrect)
                     {
-                        currentNoteState.RegisterHit(chartTime, delta, pitchDelta);
+                        currentNoteState.RegisterHit(CurrentNote, chartTime, delta, pitchDelta);
                     }
                     else
                     {
@@ -2307,10 +2429,28 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
         private PitchWindow? FindActiveNote(TimeSpan chartTime)
         {
-            foreach (var note in _laneNotes)
+            while (_activeNoteSearchIndex < _laneNotes.Count)
             {
+                var note = _laneNotes[_activeNoteSearchIndex];
+                if (chartTime <= note.StartTime + note.Duration)
+                {
+                    break;
+                }
+
+                _activeNoteSearchIndex++;
+            }
+
+            for (var index = Math.Max(0, _activeNoteSearchIndex - 1); index < _laneNotes.Count; index++)
+            {
+                var note = _laneNotes[index];
+                if (note.StartTime > chartTime)
+                {
+                    break;
+                }
+
                 if (chartTime >= note.StartTime && chartTime <= note.StartTime + note.Duration)
                 {
+                    _activeNoteSearchIndex = index;
                     return note;
                 }
             }
@@ -2481,10 +2621,23 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
         public bool Finalized { get; set; }
 
-        public void RegisterHit(TimeSpan chartTime, TimeSpan delta, double pitchDelta)
+        public void RegisterHit(PitchWindow note, TimeSpan chartTime, TimeSpan delta, double pitchDelta)
         {
             var effectiveDelta = delta <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(1000d / TargetFramesPerSecond) : delta;
+            var noteEnd = note.StartTime + note.Duration;
+            var segmentEnd = chartTime > noteEnd ? noteEnd : chartTime;
             var segmentStart = chartTime - effectiveDelta;
+            if (segmentStart < note.StartTime)
+            {
+                segmentStart = note.StartTime;
+            }
+
+            if (segmentEnd <= segmentStart)
+            {
+                return;
+            }
+
+            effectiveDelta = segmentEnd - segmentStart;
             if (_openSegmentStart is null)
             {
                 _openSegmentStart = segmentStart;
@@ -2496,11 +2649,11 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
 
             if (_segments.Count > 0 && _segments[^1].IsOpen)
             {
-                _segments[^1] = _segments[^1] with { End = chartTime };
+                _segments[^1] = _segments[^1] with { End = segmentEnd };
             }
             else
             {
-                _segments.Add(new NoteHitSegment(segmentStart, chartTime, true));
+                _segments.Add(new NoteHitSegment(segmentStart, segmentEnd, true));
             }
         }
 
@@ -3375,6 +3528,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         private readonly double _nominalFramesPerSecond;
         private readonly bool _useNativeYuv420;
         private readonly byte[] _buffer;
+        private readonly byte[] _readyBuffer;
         private readonly byte[] _pendingBuffer;
         private readonly GCHandle _bufferHandle;
         private readonly byte_ptrArray4 _dstData;
@@ -3407,6 +3561,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             int width,
             int height,
             byte[] buffer,
+            byte[] readyBuffer,
             byte[] pendingBuffer,
             GCHandle bufferHandle,
             byte_ptrArray4 dstData,
@@ -3424,6 +3579,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
             Width = width;
             Height = height;
             _buffer = buffer;
+            _readyBuffer = readyBuffer;
             _pendingBuffer = pendingBuffer;
             _bufferHandle = bufferHandle;
             _dstData = dstData;
@@ -3500,6 +3656,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 ? 1
                 : ffmpeg.av_image_get_buffer_size(AVPixelFormat.AV_PIX_FMT_BGRA, codecContext->width, codecContext->height, 1);
             var buffer = new byte[bufferSize];
+            var readyBuffer = new byte[bufferSize];
             var pendingBuffer = new byte[bufferSize];
             var handle = useNativeYuv420 ? default : GCHandle.Alloc(buffer, GCHandleType.Pinned);
             var dstData = new byte_ptrArray4();
@@ -3523,6 +3680,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 codecContext->width,
                 codecContext->height,
                 buffer,
+                readyBuffer,
                 pendingBuffer,
                 handle,
                 dstData,
@@ -3532,19 +3690,20 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         public bool TryAdvanceTo(double targetSeconds, out VideoFrameData frameData)
         {
             frameData = default;
+            var hasReadyFrame = false;
+            VideoFrameData readyFrameData = default;
 
-            if (_hasPendingFrame && _pendingFrameData.PresentationTimestamp <= targetSeconds + 0.05)
+            if (_hasPendingFrame && _pendingFrameData.PresentationTimestamp <= targetSeconds + VideoFrameTimestampToleranceSeconds)
             {
-                frameData = _pendingFrameData;
+                readyFrameData = CopyFrameData(_pendingFrameData, _readyBuffer);
+                hasReadyFrame = true;
                 _hasPendingFrame = false;
                 if (ShouldLogVerboseEvent(++_decodedFrameLogCount, 60))
                 {
-                    DiagnosticConsole.Info($"Using buffered video frame at {frameData.PresentationTimestamp:F3}s for target {targetSeconds:F3}s. pitch={frameData.Pitch}, sample={DescribeBytes(frameData.BgraPixels ?? Array.Empty<byte>())}.");
+                    DiagnosticConsole.Info($"Using buffered video frame at {readyFrameData.PresentationTimestamp:F3}s for target {targetSeconds:F3}s. pitch={readyFrameData.Pitch}, sample={DescribeBytes(readyFrameData.BgraPixels ?? Array.Empty<byte>())}.");
                 }
-                return true;
             }
-
-            if (_hasPendingFrame)
+            else if (_hasPendingFrame)
             {
                 _advanceMissLogCount++;
                 if (ShouldLogVerboseEvent(_advanceMissLogCount, 60))
@@ -3580,29 +3739,41 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                         ? CreateYuvFrameData(_decodedFrame, presentationTimestamp, Width, Height)
                         : CreatePackedFrameData(_decodedFrame, presentationTimestamp);
 
-                    if (presentationTimestamp > targetSeconds + 0.05)
+                    if (presentationTimestamp > targetSeconds + VideoFrameTimestampToleranceSeconds)
                     {
-                        _pendingFrameData = decodedFrameData;
+                        _pendingFrameData = CopyFrameData(decodedFrameData, _pendingBuffer);
                         _hasPendingFrame = true;
                         if (ShouldLogVerboseEvent(++_bufferedFrameLogCount, 60))
                         {
                             DiagnosticConsole.Info($"Buffered future video frame #{_bufferedFrameLogCount} at {presentationTimestamp:F3}s for target {targetSeconds:F3}s. pitch={decodedFrameData.Pitch}, sample={DescribeBytes(decodedFrameData.BgraPixels ?? Array.Empty<byte>())}.");
                         }
-                        return false;
+                        if (!hasReadyFrame)
+                        {
+                            return false;
+                        }
+
+                        frameData = readyFrameData;
+                        return true;
                     }
 
-                    frameData = decodedFrameData;
+                    readyFrameData = CopyFrameData(decodedFrameData, _readyBuffer);
+                    hasReadyFrame = true;
                     if (ShouldLogVerboseEvent(++_decodedFrameLogCount, 60))
                     {
                         DiagnosticConsole.Info($"Decoded video frame #{_decodedFrameLogCount} at {presentationTimestamp:F3}s for target {targetSeconds:F3}s. pitch={decodedFrameData.Pitch}, sample={DescribeBytes(decodedFrameData.BgraPixels ?? Array.Empty<byte>())}.");
                     }
-                    return true;
                 }
 
                 if (_eof)
                 {
                     break;
                 }
+            }
+
+            if (hasReadyFrame)
+            {
+                frameData = readyFrameData;
+                return true;
             }
 
             _advanceMissLogCount++;
@@ -3625,6 +3796,26 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
                 _dstLineSize);
 
             return new VideoFrameData(_buffer, _dstLineSize[0], presentationTimestamp);
+        }
+
+        private static VideoFrameData CopyFrameData(VideoFrameData source, byte[] targetBuffer)
+        {
+            if (source.BgraPixels is null || targetBuffer.Length < source.BgraPixels.Length)
+            {
+                return source;
+            }
+
+            Buffer.BlockCopy(source.BgraPixels, 0, targetBuffer, 0, source.BgraPixels.Length);
+            return new VideoFrameData(
+                targetBuffer,
+                source.Pitch,
+                source.PresentationTimestamp,
+                source.YPlane,
+                source.YPitch,
+                source.UPlane,
+                source.UPitch,
+                source.VPlane,
+                source.VPitch);
         }
 
         private static VideoFrameData CreateYuvFrameData(AVFrame* decodedFrame, double presentationTimestamp, int width, int height)
@@ -3831,3 +4022,9 @@ internal readonly record struct StandaloneLaunchOptions(
     string PlayerTwoName,
     bool ShowPlayerTwo,
     TimeSpan ChartOffset);
+
+internal readonly record struct TimingHarnessLaunchOptions(
+    string SongFilePath,
+    TimeSpan ChartOffset,
+    TimeSpan Step,
+    TimeSpan Duration);

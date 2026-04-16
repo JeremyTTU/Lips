@@ -20,13 +20,4 @@
     <PackageReference Include="FFmpeg.AutoGen" Version="8.0.0.1" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Compile Remove="App.axaml.cs" />
-    <Compile Remove="LoadingWindow.axaml.cs" />
-    <Compile Remove="MainWindow.axaml.cs" />
-    <Compile Remove="Controls\**\*.cs" />
-    <Compile Remove="ViewModels\**\*.cs" />
-    <Compile Remove="Views\**\*.cs" />
-  </ItemGroup>
-
 </Project>

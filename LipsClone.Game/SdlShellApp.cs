@@ -146,7 +146,10 @@ public sealed class SdlShellApp : IDisposable
 
             Update();
             Render();
-            DelayToFrameRate(frameStartTimestamp);
+            if (!_rendererUsesVSync)
+            {
+                DelayToFrameRate(frameStartTimestamp);
+            }
         }
     }
 
@@ -730,7 +733,7 @@ public sealed class SdlShellApp : IDisposable
             panel.w - 52,
             White());
         DrawWrappedText(
-            "Current milestone: startup loading, menu navigation, player setup, song browsing, settings, jukebox preview, and SDL gameplay launching all run without Avalonia.",
+            "Current milestone: startup loading, menu navigation, player setup, song browsing, settings, jukebox preview, and gameplay all run through the SDL shell.",
             panel.x + 26,
             308,
             panel.w - 52,
