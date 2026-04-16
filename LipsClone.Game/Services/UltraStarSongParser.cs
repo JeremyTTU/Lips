@@ -5,6 +5,8 @@ namespace LipsClone.Game.Services;
 
 public sealed class UltraStarSongParser
 {
+    private const double UltraStarTicksPerQuarterNote = 4d;
+
     public UltraStarSongDocument Parse(string path)
     {
         var baseDirectory = Path.GetDirectoryName(path) ?? throw new InvalidOperationException("UltraStar file directory missing.");
@@ -172,7 +174,7 @@ public sealed class UltraStarSongParser
 
     private static TimeSpan ConvertBeatToTimeSpan(int beat, double bpm)
     {
-        var seconds = beat * 60d / bpm / 4d;
+        var seconds = beat * 60d / (bpm * UltraStarTicksPerQuarterNote);
         return TimeSpan.FromSeconds(seconds);
     }
 

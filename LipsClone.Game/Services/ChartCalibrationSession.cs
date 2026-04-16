@@ -19,15 +19,17 @@ public sealed class ChartCalibrationSession : IDisposable
     private readonly uint _audioDeviceId;
     private readonly byte[] _loopPcmBytes;
     private readonly int _targetQueuedBytes;
+    private readonly TimeSpan _estimatedOutputLatency;
     private readonly Stopwatch _stopwatch = new();
     private readonly List<double> _tapOffsetsMilliseconds = [];
     private int _lastCapturedBeatIndex = -1;
 
-    private ChartCalibrationSession(uint audioDeviceId, byte[] loopPcmBytes, int targetQueuedBytes)
+    private ChartCalibrationSession(uint audioDeviceId, byte[] loopPcmBytes, int targetQueuedBytes, TimeSpan estimatedOutputLatency)
     {
         _audioDeviceId = audioDeviceId;
         _loopPcmBytes = loopPcmBytes;
         _targetQueuedBytes = targetQueuedBytes;
+        _estimatedOutputLatency = estimatedOutputLatency;
         Reset();
     }
 
@@ -41,7 +43,7 @@ public sealed class ChartCalibrationSession : IDisposable
 
     public double? RecommendedChartOffsetMilliseconds => _tapOffsetsMilliseconds.Count < MinimumSampleCount
         ? null
-        : Math.Clamp(_tapOffsetsMilliseconds.Average(), -1000d, 1000d);
+        : Math.Clamp(_tapOffsetsMilliseconds.Average() - _estimatedOutputLatency.TotalMilliseconds, -1000d, 1000d);
 
     public int BeatIndex => Math.Max(0, (int)Math.Floor(_stopwatch.Elapsed.TotalMilliseconds / BeatInterval.TotalMilliseconds));
 
@@ -89,8 +91,11 @@ public sealed class ChartCalibrationSession : IDisposable
         var loopPcmBytes = BuildLoopPcm();
         var bytesPerSecond = obtained.freq * obtained.channels * BytesPerSample;
         var targetQueuedBytes = Math.Max(loopPcmBytes.Length * 2, bytesPerSecond / 2);
-        DiagnosticConsole.Info($"Chart calibration audio ready. device={audioDeviceId}, freq={obtained.freq}, channels={obtained.channels}, samples={obtained.samples}.");
-        return new ChartCalibrationSession(audioDeviceId, loopPcmBytes, targetQueuedBytes);
+        var estimatedOutputLatency = obtained.freq > 0 && obtained.samples > 0
+            ? TimeSpan.FromSeconds(obtained.samples / (double)obtained.freq)
+            : TimeSpan.Zero;
+        DiagnosticConsole.Info($"Chart calibration audio ready. device={audioDeviceId}, freq={obtained.freq}, channels={obtained.channels}, samples={obtained.samples}, outputLatency={estimatedOutputLatency.TotalMilliseconds:0.#}ms.");
+        return new ChartCalibrationSession(audioDeviceId, loopPcmBytes, targetQueuedBytes, estimatedOutputLatency);
     }
 
     public void Reset()

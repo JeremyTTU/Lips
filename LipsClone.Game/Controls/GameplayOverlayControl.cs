@@ -110,20 +110,22 @@ public sealed class GameplayOverlayControl : Control
             context.DrawLine(new Pen(guideBrush, 1), new Point(laneRect.Left, y), new Point(laneRect.Right, y));
         }
 
+        const double pixelsPerSecond = 170;
+        var centerX = laneRect.Left + laneRect.Width * 0.35;
+        DrawBeatGrid(context, song, currentTime, centerX, pixelsPerSecond, laneRect);
+
         var notes = song.PitchWindows;
         var minPitch = song.MinPitch;
         var maxPitch = song.MaxPitch;
         var pitchRange = Math.Max(1, maxPitch - minPitch);
-        const double pixelsPerSecond = 170;
-        var centerX = laneRect.Left + laneRect.Width * 0.35;
 
         foreach (var note in notes)
         {
-            var delta = (note.StartTime - currentTime).TotalSeconds;
-            var noteX = centerX + delta * pixelsPerSecond;
-            var noteWidth = Math.Max(26, note.Duration.TotalSeconds * pixelsPerSecond);
+            var noteStartX = GetTimelineX(note.StartTime, currentTime, centerX, pixelsPerSecond);
+            var noteEndX = GetTimelineX(note.StartTime + note.Duration, currentTime, centerX, pixelsPerSecond);
+            var noteWidth = Math.Max(2, noteEndX - noteStartX);
 
-            if (noteX + noteWidth < laneRect.Left - 40 || noteX > laneRect.Right + 40)
+            if (noteEndX < laneRect.Left - 40 || noteStartX > laneRect.Right + 40)
             {
                 continue;
             }
@@ -133,12 +135,12 @@ public sealed class GameplayOverlayControl : Control
                 : laneRect.Bottom - 22 - (((note.TargetPitch - minPitch) / (double)pitchRange) * (laneRect.Height - 30));
             if (note.IsRap)
             {
-                DrawMicrophoneMarker(context, noteX, noteY, noteWidth, 16, accent, Colors.White);
-                DrawAttachedLyric(context, NormalizeLyric(note.Lyric), noteX + noteWidth / 2, noteY + 18, Colors.White);
+                DrawMicrophoneMarker(context, noteStartX, noteY, noteWidth, 16, accent, Colors.White);
+                DrawAttachedLyric(context, NormalizeLyric(note.Lyric), noteStartX + noteWidth / 2, noteY + 18, Colors.White);
                 continue;
             }
 
-            var rect = new Rect(noteX, noteY, noteWidth, 16);
+            var rect = new Rect(noteStartX, noteY, noteWidth, 16);
             context.FillRectangle(accentBrush, rect, 7);
             context.DrawRectangle(new Pen(new SolidColorBrush(Colors.White), 1.4), rect, 7);
         }
@@ -256,5 +258,42 @@ public sealed class GameplayOverlayControl : Control
     {
         const double rapNoteHeight = 16d;
         return laneRect.Top + ((laneRect.Height - rapNoteHeight) / 2d);
+    }
+
+    private static void DrawBeatGrid(DrawingContext context, Song song, TimeSpan currentTime, double hitLineX, double pixelsPerSecond, Rect laneRect)
+    {
+        if (song.Bpm <= 0d || pixelsPerSecond <= 0d)
+        {
+            return;
+        }
+
+        var quarterDuration = TimeSpan.FromSeconds(60d / song.Bpm);
+        if (quarterDuration <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        var visibleStart = currentTime + TimeSpan.FromSeconds((laneRect.Left - hitLineX) / pixelsPerSecond);
+        var visibleEnd = currentTime + TimeSpan.FromSeconds((laneRect.Right - hitLineX) / pixelsPerSecond);
+        var firstQuarter = Math.Max(0, (int)Math.Floor((visibleStart - song.Gap).TotalSeconds / quarterDuration.TotalSeconds) - 1);
+        var lastQuarter = Math.Max(firstQuarter, (int)Math.Ceiling((visibleEnd - song.Gap).TotalSeconds / quarterDuration.TotalSeconds) + 1);
+        var quarterPen = new Pen(new SolidColorBrush(Color.FromArgb(55, 255, 255, 255)), 1);
+
+        for (var quarter = firstQuarter; quarter <= lastQuarter; quarter++)
+        {
+            var beatTime = song.Gap + TimeSpan.FromTicks(quarterDuration.Ticks * quarter);
+            var x = GetTimelineX(beatTime, currentTime, hitLineX, pixelsPerSecond);
+            if (x < laneRect.Left || x > laneRect.Right)
+            {
+                continue;
+            }
+
+            context.DrawLine(quarterPen, new Point(x, laneRect.Top), new Point(x, laneRect.Bottom));
+        }
+    }
+
+    private static double GetTimelineX(TimeSpan timelineTime, TimeSpan currentTime, double hitLineX, double pixelsPerSecond)
+    {
+        return hitLineX + ((timelineTime - currentTime).TotalSeconds * pixelsPerSecond);
     }
 }

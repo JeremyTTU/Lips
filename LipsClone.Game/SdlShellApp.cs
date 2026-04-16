@@ -13,7 +13,6 @@ public sealed class SdlShellApp : IDisposable
 {
     private const bool AutoLaunchFirstSongForVideoDebug = true;
     private const double TargetFramesPerSecond = 120d;
-    private const int CompositionBufferCount = 3;
     private const int MainMenuItemCount = 5;
     private const int SettingsRowCount = 15;
 
@@ -33,7 +32,6 @@ public sealed class SdlShellApp : IDisposable
 
     private IntPtr _window;
     private IntPtr _renderer;
-    private readonly IntPtr[] _compositionTextures = new IntPtr[CompositionBufferCount];
     private IntPtr _titleFont;
     private IntPtr _bodyFont;
     private IntPtr _smallFont;
@@ -65,8 +63,6 @@ public sealed class SdlShellApp : IDisposable
     private int _jukeboxIndex;
     private int _jukeboxScrollOffset;
     private int _settingsIndex;
-    private int _compositionWriteIndex;
-    private int _compositionDisplayIndex = -1;
     private string _playerOneName = "Player One";
     private string _playerTwoName = "Player Two";
     private JukeboxPlaybackState _jukeboxPlaybackState = JukeboxPlaybackState.Empty;
@@ -192,8 +188,6 @@ public sealed class SdlShellApp : IDisposable
             SDL.SDL_DestroyWindow(_window);
         }
 
-        DestroyCompositionTextures();
-
         try
         {
             SDL_ttf.TTF_Quit();
@@ -299,6 +293,14 @@ public sealed class SdlShellApp : IDisposable
             key is SDL.SDL_Keycode.SDLK_UP or SDL.SDL_Keycode.SDLK_DOWN)
         {
             _gameplayRunner.TryAdjustEmbeddedVocalLevel(key == SDL.SDL_Keycode.SDLK_UP ? 1 : -1);
+            return;
+        }
+
+        if (_navigationService.CurrentScreen == AppScreen.Gameplay &&
+            !_gameplayRunner.IsAwaitingResultsAcknowledgement &&
+            key is SDL.SDL_Keycode.SDLK_LEFT or SDL.SDL_Keycode.SDLK_RIGHT)
+        {
+            _gameplayRunner.TryAdjustEmbeddedPlaybackSpeed(key == SDL.SDL_Keycode.SDLK_RIGHT ? 1 : -1);
             return;
         }
 
@@ -426,11 +428,8 @@ public sealed class SdlShellApp : IDisposable
     private void Render()
     {
         GetWindowSize(out var width, out var height);
-        EnsureCompositionTextures(width, height);
 
-        var writeTexture = GetCurrentCompositionWriteTexture();
-        var renderTarget = writeTexture != IntPtr.Zero ? writeTexture : IntPtr.Zero;
-        SDL.SDL_SetRenderTarget(_renderer, renderTarget);
+        SDL.SDL_SetRenderTarget(_renderer, IntPtr.Zero);
         SDL.SDL_SetRenderDrawBlendMode(_renderer, SDL.SDL_BlendMode.SDL_BLENDMODE_BLEND);
         SDL.SDL_SetRenderDrawColor(_renderer, 6, 12, 18, 255);
         SDL.SDL_RenderClear(_renderer);
@@ -486,16 +485,7 @@ public sealed class SdlShellApp : IDisposable
             RenderFooter(width, height);
         }
 
-        SDL.SDL_SetRenderTarget(_renderer, IntPtr.Zero);
-        var textureToPresent = GetCompositionTextureForPresentation(writeTexture);
-        if (textureToPresent != IntPtr.Zero)
-        {
-            var targetRect = new SDL.SDL_Rect { x = 0, y = 0, w = width, h = height };
-            SDL.SDL_RenderCopy(_renderer, textureToPresent, IntPtr.Zero, ref targetRect);
-        }
-
         SDL.SDL_RenderPresent(_renderer);
-        AdvanceCompositionBuffer(writeTexture);
     }
 
     private void RenderLoadingScreen(int width, int height)
@@ -1630,7 +1620,6 @@ public sealed class SdlShellApp : IDisposable
             return;
         }
 
-        DestroyCompositionTextures();
         DestroyCoverTextures();
         ClearTextTextureCache();
 
@@ -1654,93 +1643,6 @@ public sealed class SdlShellApp : IDisposable
 
         _rendererUsesVSync = _settingsService.IsVSyncEnabled;
         DiagnosticConsole.Info($"SDL renderer recreated. VSync {(_rendererUsesVSync ? "enabled" : "disabled")}.");
-    }
-
-    private void EnsureCompositionTextures(int width, int height)
-    {
-        if (_renderer == IntPtr.Zero || width <= 0 || height <= 0)
-        {
-            return;
-        }
-
-        if (_compositionTextures[0] != IntPtr.Zero)
-        {
-            SDL.SDL_QueryTexture(_compositionTextures[0], out _, out _, out var textureWidth, out var textureHeight);
-            if (textureWidth == width && textureHeight == height)
-            {
-                return;
-            }
-
-            DestroyCompositionTextures();
-        }
-
-        for (var index = 0; index < CompositionBufferCount; index++)
-        {
-            _compositionTextures[index] = SDL.SDL_CreateTexture(
-                _renderer,
-                SDL.SDL_PIXELFORMAT_RGBA8888,
-                (int)SDL.SDL_TextureAccess.SDL_TEXTUREACCESS_TARGET,
-                width,
-                height);
-
-            if (_compositionTextures[index] == IntPtr.Zero)
-            {
-                DiagnosticConsole.Warn("SDL composition texture creation failed: " + SDL.SDL_GetError());
-                DestroyCompositionTextures();
-                return;
-            }
-
-            SDL.SDL_SetTextureBlendMode(_compositionTextures[index], SDL.SDL_BlendMode.SDL_BLENDMODE_NONE);
-        }
-
-        _compositionWriteIndex = 0;
-        _compositionDisplayIndex = -1;
-        DiagnosticConsole.Info($"SDL composition triple buffer created at {width}x{height}.");
-    }
-
-    private IntPtr GetCurrentCompositionWriteTexture()
-    {
-        return _compositionWriteIndex >= 0 && _compositionWriteIndex < _compositionTextures.Length
-            ? _compositionTextures[_compositionWriteIndex]
-            : IntPtr.Zero;
-    }
-
-    private IntPtr GetCompositionTextureForPresentation(IntPtr writeTexture)
-    {
-        if (_compositionDisplayIndex >= 0 &&
-            _compositionDisplayIndex < _compositionTextures.Length &&
-            _compositionTextures[_compositionDisplayIndex] != IntPtr.Zero)
-        {
-            return _compositionTextures[_compositionDisplayIndex];
-        }
-
-        return writeTexture;
-    }
-
-    private void AdvanceCompositionBuffer(IntPtr completedWriteTexture)
-    {
-        if (completedWriteTexture == IntPtr.Zero)
-        {
-            return;
-        }
-
-        _compositionDisplayIndex = _compositionWriteIndex;
-        _compositionWriteIndex = (_compositionWriteIndex + 1) % CompositionBufferCount;
-    }
-
-    private void DestroyCompositionTextures()
-    {
-        for (var index = 0; index < _compositionTextures.Length; index++)
-        {
-            if (_compositionTextures[index] != IntPtr.Zero)
-            {
-                SDL.SDL_DestroyTexture(_compositionTextures[index]);
-                _compositionTextures[index] = IntPtr.Zero;
-            }
-        }
-
-        _compositionWriteIndex = 0;
-        _compositionDisplayIndex = -1;
     }
 
     private List<Song> GetFilteredSongs(string search, SongSortMode sortMode, SongTypeFilter typeFilter)
