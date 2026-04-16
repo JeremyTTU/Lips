@@ -6,3 +6,6 @@ bin/
 obj/
 
 .DS_Store
+
+Assets/
+.codex/
