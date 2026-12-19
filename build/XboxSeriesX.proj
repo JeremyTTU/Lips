@@ -1,0 +1,16 @@
+<Project DefaultTargets="Build">
+  <!-- Explicit opt-in entry point; never imported by the desktop solution. -->
+  <PropertyGroup>
+    <PowerShellExe Condition="'$(PowerShellExe)' == ''">pwsh</PowerShellExe>
+  </PropertyGroup>
+  <Target Name="Preflight">
+    <Exec Command="&quot;$(PowerShellExe)&quot; -NoProfile -File &quot;$(MSBuildThisFileDirectory)xbox/Preflight.ps1&quot;" />
+  </Target>
+  <Target Name="CheckCore">
+    <MSBuild Projects="$(MSBuildThisFileDirectory)../LipsClone.Core/LipsClone.Core.csproj"
+             Targets="Restore;Build" Properties="Configuration=Release" />
+  </Target>
+  <Target Name="Build" DependsOnTargets="Preflight">
+    <Error Text="Xbox Series X host is not implemented. See docs/XBOX-GDK.md. CheckCore only compiles portable managed code; it does not produce a console executable." />
+  </Target>
+</Project>

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Linked sources keep the desktop project and its build graph unchanged. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../LipsClone.Game/Models/*.cs" Link="Models/%(Filename)%(Extension)" />
+    <Compile Include="../LipsClone.Game/Services/ScoringService.cs" Link="Services/ScoringService.cs" />
+    <Compile Include="../LipsClone.Game/Services/ISingerInputSource.cs" Link="Services/ISingerInputSource.cs" />
+  </ItemGroup>
+</Project>
