@@ -8,8 +8,11 @@ public sealed class JukeboxService
 {
     private readonly SongMemoryStore _songMemoryStore;
     private readonly NotificationService _notificationService;
+    private readonly Random _random = new();
     private CancellationTokenSource? _playbackCts;
     private Process? _previewProcess;
+    private Process? _menuMusicProcess;
+    private DateTime _nextMenuMusicAttemptUtc = DateTime.MinValue;
     private JukeboxPlaybackState _playbackState = JukeboxPlaybackState.Empty;
     private bool _isPreviewEnabled;
 
@@ -94,8 +97,9 @@ public sealed class JukeboxService
         StopPreview();
         StopPlayback();
 
-        _playbackCts = new CancellationTokenSource();
-        var cancellationToken = _playbackCts.Token;
+        var playbackCts = new CancellationTokenSource();
+        _playbackCts = playbackCts;
+        var cancellationToken = playbackCts.Token;
         var song = SelectedSong;
         var mediaPath = ResolvePlayableMedia(song);
         var launchedExternalMedia = TryLaunchMedia(mediaPath);
@@ -130,6 +134,12 @@ public sealed class JukeboxService
         }
         finally
         {
+            if (ReferenceEquals(_playbackCts, playbackCts))
+            {
+                _playbackCts.Dispose();
+                _playbackCts = null;
+            }
+
             UpdatePlaybackState(JukeboxPlaybackState.Empty);
         }
     }
@@ -169,6 +179,64 @@ public sealed class JukeboxService
         {
             _previewProcess.Dispose();
             _previewProcess = null;
+        }
+    }
+
+    public void UpdateMenuMusic(bool shouldPlay)
+    {
+        if (!shouldPlay)
+        {
+            StopMenuMusic();
+            return;
+        }
+
+        if (_playbackCts is not null || _previewProcess is { HasExited: false })
+        {
+            StopMenuMusic();
+            return;
+        }
+
+        if (_menuMusicProcess is { HasExited: false })
+        {
+            return;
+        }
+
+        if (_menuMusicProcess is not null)
+        {
+            _menuMusicProcess.Dispose();
+            _menuMusicProcess = null;
+        }
+
+        if (DateTime.UtcNow < _nextMenuMusicAttemptUtc)
+        {
+            return;
+        }
+
+        StartRandomMenuMusic();
+    }
+
+    public void StopMenuMusic()
+    {
+        if (_menuMusicProcess is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_menuMusicProcess.HasExited)
+            {
+                _menuMusicProcess.Kill(entireProcessTree: true);
+            }
+        }
+        catch
+        {
+            // Best effort shutdown.
+        }
+        finally
+        {
+            _menuMusicProcess.Dispose();
+            _menuMusicProcess = null;
         }
     }
 
@@ -288,6 +356,70 @@ public sealed class JukeboxService
         catch
         {
             _previewProcess = null;
+        }
+    }
+
+    private void StartRandomMenuMusic()
+    {
+        var playableSongs = _songMemoryStore.CurrentLibrary.Songs
+            .Select(song => new { Song = song, MediaPath = ResolvePlayableMedia(song) })
+            .Where(item => !string.IsNullOrWhiteSpace(item.MediaPath) && File.Exists(item.MediaPath))
+            .ToArray();
+        if (playableSongs.Length == 0)
+        {
+            return;
+        }
+
+        var selection = playableSongs[_random.Next(playableSongs.Length)];
+        _menuMusicProcess = TryStartBackgroundAudio(selection.MediaPath!);
+        if (_menuMusicProcess is not null)
+        {
+            _notificationService.Publish($"Menu music: {selection.Song.Title}");
+            _nextMenuMusicAttemptUtc = DateTime.UtcNow.AddSeconds(2);
+            return;
+        }
+
+        _nextMenuMusicAttemptUtc = DateTime.UtcNow.AddSeconds(5);
+    }
+
+    private static Process? TryStartBackgroundAudio(string mediaPath)
+    {
+        var ffplayPath = SdlFfmpegRuntimeState.FfplayExecutablePath;
+        if (!string.IsNullOrWhiteSpace(ffplayPath) && File.Exists(ffplayPath))
+        {
+            try
+            {
+                return Process.Start(new ProcessStartInfo
+                {
+                    FileName = ffplayPath,
+                    Arguments = $"-nodisp -autoexit -loglevel quiet -volume 20 \"{mediaPath}\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
+                    CreateNoWindow = true
+                });
+            }
+            catch
+            {
+                // Fall through to afplay.
+            }
+        }
+
+        try
+        {
+            return Process.Start(new ProcessStartInfo
+            {
+                FileName = "/usr/bin/afplay",
+                Arguments = $"-v 0.2 \"{mediaPath}\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = false,
+                RedirectStandardError = false,
+                CreateNoWindow = true
+            });
+        }
+        catch
+        {
+            return null;
         }
     }
 }

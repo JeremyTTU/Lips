@@ -44,9 +44,13 @@ public sealed class SettingsService
 
     public ResolutionOption SelectedResolution => _selectedResolution;
 
-    public SettingsService()
+    public SettingsService() : this(AppPaths.GetDefault().SettingsFile)
     {
-        _settingsFilePath = Path.Combine(AppContext.BaseDirectory, "settings.json");
+    }
+
+    internal SettingsService(string settingsFilePath)
+    {
+        _settingsFilePath = settingsFilePath;
         LoadFromDisk();
     }
 
@@ -191,6 +195,7 @@ public sealed class SettingsService
             };
 
             var json = JsonSerializer.Serialize(document, SerializerOptions);
+            Directory.CreateDirectory(Path.GetDirectoryName(_settingsFilePath)!);
             File.WriteAllText(_settingsFilePath, json);
         }
         catch (Exception exception)

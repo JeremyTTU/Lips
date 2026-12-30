@@ -51,7 +51,7 @@ public sealed class SongPreloader
             {
                 var song = await Task.Run(() => _songAssetLoader.LoadSong(songFile), cancellationToken);
                 songs.Add(song);
-                progress?.Report(new SongPreloadProgress(index + 1, songFiles.Count, song.Title, $"Cached {song.Title}."));
+                progress?.Report(new SongPreloadProgress(index + 1, songFiles.Count, song.Title, $"Cached {song.Title}.", song.MediaAssets.CoverImagePath));
             }
             catch (Exception exception)
             {
