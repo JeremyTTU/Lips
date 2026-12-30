@@ -8,6 +8,8 @@ public static class SdlFfmpegRuntimeState
 
     public static bool IsReady { get; private set; }
 
+    public static string? InitializationError { get; private set; }
+
     public static string? FfmpegLibraryPath { get; private set; }
 
     public static string? SdlLibraryPath { get; private set; }
@@ -27,7 +29,12 @@ public static class SdlFfmpegRuntimeState
 
         _initialized = true;
 
-        FfmpegLibraryPath = ResolveExistingDirectory(
+        // AutoGen binds to a specific native ABI, not just any installed FFmpeg.
+        // Homebrew's unversioned ffmpeg formula can move to a newer major release.
+        FfmpegLibraryPath = ResolveFfmpegLibraryPath(
+            Environment.GetEnvironmentVariable("LIPS_FFMPEG_LIBRARY_PATH"),
+            "/opt/homebrew/opt/ffmpeg@8/lib",
+            "/usr/local/opt/ffmpeg@8/lib",
             "/opt/homebrew/opt/ffmpeg/lib",
             "/usr/local/opt/ffmpeg/lib");
         SdlLibraryPath = ResolveExistingFile(
@@ -43,26 +50,49 @@ public static class SdlFfmpegRuntimeState
             "/opt/homebrew/bin/ffmpeg",
             "/usr/local/bin/ffmpeg");
 
-        if (!string.IsNullOrWhiteSpace(FfmpegLibraryPath))
-        {
-            ffmpeg.RootPath = FfmpegLibraryPath;
-        }
-
         EnsureAlias("SDL2.dll", SdlLibraryPath);
         EnsureAlias("SDL2_ttf.dll", SdlTtfLibraryPath);
 
-        IsReady =
-            !string.IsNullOrWhiteSpace(FfmpegLibraryPath) &&
-            !string.IsNullOrWhiteSpace(SdlLibraryPath) &&
-            !string.IsNullOrWhiteSpace(SdlTtfLibraryPath);
-
-        if (IsReady)
+        if (FfmpegLibraryPath is null)
         {
-            DiagnosticConsole.Info("SDL + FFmpeg runtime paths were detected successfully.");
+            InitializationError = "Compatible FFmpeg 8 libraries not found. Run: brew install ffmpeg@8";
         }
         else
         {
-            DiagnosticConsole.Warn("SDL + FFmpeg runtime paths are incomplete. Gameplay renderer will fall back.");
+            try
+            {
+                ffmpeg.RootPath = FfmpegLibraryPath;
+                // Force the lazy native bindings to load before reporting readiness.
+                if ((ffmpeg.avformat_version() >> 16) != ffmpeg.LIBAVFORMAT_VERSION_MAJOR ||
+                    (ffmpeg.avcodec_version() >> 16) != ffmpeg.LIBAVCODEC_VERSION_MAJOR ||
+                    (ffmpeg.avutil_version() >> 16) != ffmpeg.LIBAVUTIL_VERSION_MAJOR ||
+                    (ffmpeg.swresample_version() >> 16) != ffmpeg.LIBSWRESAMPLE_VERSION_MAJOR ||
+                    (ffmpeg.swscale_version() >> 16) != ffmpeg.LIBSWSCALE_VERSION_MAJOR)
+                {
+                    InitializationError = "FFmpeg native library versions do not match the game bindings.";
+                }
+            }
+            catch (Exception exception) when (exception is NotSupportedException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or TypeInitializationException)
+            {
+                InitializationError = "FFmpeg 8 libraries could not be loaded. Check the console for details.";
+                DiagnosticConsole.Error($"FFmpeg native binding check failed at '{FfmpegLibraryPath}'.", exception);
+            }
+        }
+
+        if (SdlLibraryPath is null || SdlTtfLibraryPath is null)
+        {
+            InitializationError ??= "SDL2 or SDL2_ttf libraries not found. Check the native runtime installation.";
+        }
+
+        IsReady = InitializationError is null;
+
+        if (IsReady)
+        {
+            DiagnosticConsole.Info($"SDL + FFmpeg runtime verified at '{FfmpegLibraryPath}'.");
+        }
+        else
+        {
+            DiagnosticConsole.Warn(InitializationError!);
         }
     }
 
@@ -96,9 +126,21 @@ public static class SdlFfmpegRuntimeState
         }
     }
 
-    private static string? ResolveExistingDirectory(params string[] candidates)
+    internal static string? ResolveFfmpegLibraryPath(params string?[] candidates)
     {
-        return candidates.FirstOrDefault(Directory.Exists);
+        string[] requiredLibraries =
+        [
+            $"libavformat.{ffmpeg.LIBAVFORMAT_VERSION_MAJOR}.dylib",
+            $"libavcodec.{ffmpeg.LIBAVCODEC_VERSION_MAJOR}.dylib",
+            $"libavutil.{ffmpeg.LIBAVUTIL_VERSION_MAJOR}.dylib",
+            $"libswresample.{ffmpeg.LIBSWRESAMPLE_VERSION_MAJOR}.dylib",
+            $"libswscale.{ffmpeg.LIBSWSCALE_VERSION_MAJOR}.dylib"
+        ];
+
+        return candidates.FirstOrDefault(path =>
+            !string.IsNullOrWhiteSpace(path) &&
+            Path.IsPathFullyQualified(path) &&
+            requiredLibraries.All(library => File.Exists(Path.Combine(path, library))));
     }
 
     private static string? ResolveExistingFile(params string[] candidates)

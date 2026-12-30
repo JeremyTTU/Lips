@@ -183,7 +183,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         SdlFfmpegRuntimeState.Initialize();
         if (!SdlFfmpegRuntimeState.IsReady)
         {
-            PublishStatus("SDL + FFmpeg runtime is not ready.");
+            PublishStatus(SdlFfmpegRuntimeState.InitializationError ?? "SDL + FFmpeg runtime is not ready.");
             Completed?.Invoke(this, EventArgs.Empty);
             return;
         }
@@ -576,7 +576,7 @@ public sealed unsafe class SdlFfmpegGameplayRunner : IDisposable
         SdlFfmpegRuntimeState.Initialize();
         if (!SdlFfmpegRuntimeState.IsReady)
         {
-            PublishStatus("SDL + FFmpeg runtime is not ready.");
+            PublishStatus(SdlFfmpegRuntimeState.InitializationError ?? "SDL + FFmpeg runtime is not ready.");
             Completed?.Invoke(this, EventArgs.Empty);
             return;
         }

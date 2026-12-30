@@ -1283,6 +1283,13 @@ public sealed class SdlShellApp : IDisposable
 
     private void LaunchSong(Song song)
     {
+        if (!SdlFfmpegRuntimeState.IsReady)
+        {
+            _statusMessage = SdlFfmpegRuntimeState.InitializationError ?? "SDL + FFmpeg runtime is not ready.";
+            DiagnosticConsole.Warn(_statusMessage);
+            return;
+        }
+
         _jukeboxService.StopPreview();
         _jukeboxService.StopMenuMusic();
         _performanceSessionService.SelectSong(song);
